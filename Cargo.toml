@@ -8,7 +8,7 @@ license = "MIT OR Apache-2.0"
 name = "diffusionx"
 readme = "README.md"
 repository = "https://github.com/tangxiangong/diffusionx"
-rust-version = "1.88"
+rust-version = "1.89"
 version = "0.12.1"
 
 [package.metadata.docs.rs]
