@@ -1,4 +1,5 @@
 #include <curand_kernel.h>
+#include <float.h>
 #include <math_constants.h>
 
 extern "C" __global__ void randexp(float *out, size_t len, unsigned long long seed)
@@ -21,7 +22,7 @@ QUALIFIERS float sample_standard_alpha_one(float alpha, float beta,
     float w = -logf(curand_uniform(state));
     float half_pi_plus_beta_v = CUDART_PIO2_F + beta * v;
     float c1 = half_pi_plus_beta_v * tanf(v);
-    float c2 = (CUDART_PIO2_F * w * cosf(v)) / logf(half_pi_plus_beta_v) * beta;
+    float c2 = logf((CUDART_PIO2_F * w * cosf(v)) / half_pi_plus_beta_v) * beta;
     return (c1 - c2) * CUDART_2_OVER_PI_F;
 }
 
@@ -51,7 +52,7 @@ standard_stable_rand(float *out, float alpha, float beta,
         curandStatePhilox4_32_10_t state;
         curand_init(seed, idx, 0, &state);
         float r;
-        if (abs(alpha - 1.0f) < 1e-3)
+        if (fabsf(alpha - 1.0f) < FLT_EPSILON)
         {
             r = sample_standard_alpha_one(alpha, beta, &state);
         }
