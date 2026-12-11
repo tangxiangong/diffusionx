@@ -1,0 +1,33 @@
+[package]
+name = "cuda-kernel-rs"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[dependencies]
+cuda-device = { git = "https://github.com/NVIDIA/cuda-rust.git", rev = "6450374d9b346a46c0de11f283ebd4d8db036622" }
+
+# Cargo supports multiple library-style example targets in a single package.
+# Each target name becomes a PTX filename with its own kernel namespace.
+
+[[example]]
+name = "bm"
+path = "src/bm.rs"
+crate-type = ["rlib"]
+
+[[example]]
+name = "ou"
+path = "src/ou.rs"
+crate-type = ["rlib"]
+
+[[example]]
+name = "levy"
+path = "src/levy.rs"
+crate-type = ["rlib"]
+
+[[example]]
+name = "random"
+path = "src/random.rs"
+crate-type = ["rlib"]
