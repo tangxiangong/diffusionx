@@ -157,7 +157,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 ### GPU Acceleration
 
 > [!NOTE]
-> This requires the `metal` or `cuda` feature to be enabled.
+> This requires one of the `metal`, `cuda` or `cuda-oxide` features to be enabled.
 > ```toml
 > # In your Cargo.toml
 > [dependencies]
@@ -186,6 +186,24 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 ```
+
+#### Rust CUDA kernels
+
+Use a full source checkout for `cuda-oxide`. Cargo excludes the nested
+`kernels/cuda-kernel-rs` package from the published `diffusionx` archive.
+The Rust backend builds `bm.ptx`, `ou.ptx`, `levy.ptx` and `random.ptx`.
+The host uses the same `cudarc` launches and cuRAND
+uniform and normal generators as `cuda`. Install the [cuda-oxide prerequisites](https://nvidia.github.io/cuda-rust/cuda-oxide/getting-started/installation.html)
+and run the following from the repository root on a CUDA machine.
+
+```sh
+rustup toolchain install 1.99.1 --component rustc-dev,llvm-tools,rust-src
+cargo +1.99.1 install --git https://github.com/NVIDIA/cuda-rust.git --rev 6450374d9b346a46c0de11f283ebd4d8db036622 cargo-oxide
+cargo test --features cuda-oxide --lib gpu::cuda
+```
+
+To check the device code and run the CPU arithmetic tests without a GPU,
+run `cargo test --examples` from `kernels/cuda-kernel-rs`.
 
 ## Architecture and Extensibility
 

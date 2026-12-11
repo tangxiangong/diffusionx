@@ -69,13 +69,13 @@ pub enum XError {
     #[error("Plotter Config Error: {0}")]
     BuilderError(String),
     /// Error for CUDA operations
-    #[cfg(feature = "cuda")]
+    #[cfg(any(feature = "cuda", feature = "cuda-oxide"))]
     #[error(transparent)]
     CUDAError(#[from] cudarc::driver::result::DriverError),
-    #[cfg(feature = "cuda")]
+    #[cfg(any(feature = "cuda", feature = "cuda-oxide"))]
     #[error(transparent)]
     SystemTimeError(#[from] std::time::SystemTimeError),
-    #[cfg(feature = "cuda")]
+    #[cfg(any(feature = "cuda", feature = "cuda-oxide"))]
     #[error(transparent)]
     CURANDError(#[from] cudarc::curand::result::CurandError),
     /// Other errors

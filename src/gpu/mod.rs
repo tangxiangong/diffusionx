@@ -1,8 +1,8 @@
 use crate::XResult;
 
-#[cfg(feature = "cuda")]
+#[cfg(any(feature = "cuda", feature = "cuda-oxide"))]
 mod cuda;
-#[cfg(feature = "cuda")]
+#[cfg(any(feature = "cuda", feature = "cuda-oxide"))]
 pub use cuda::*;
 
 #[cfg(feature = "metal")]

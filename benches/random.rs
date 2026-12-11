@@ -17,7 +17,7 @@ fn criterion_benchmark(c: &mut Criterion) {
         })
     });
 
-    #[cfg(feature = "cuda")]
+    #[cfg(any(feature = "cuda", feature = "cuda-oxide"))]
     c.bench_function("uniform distribution f32 (CUDA)", |b| {
         b.iter(|| {
             let _ = diffusionx::gpu::random::rand(black_box(N)).unwrap();
@@ -43,7 +43,7 @@ fn criterion_benchmark(c: &mut Criterion) {
         })
     });
 
-    #[cfg(feature = "cuda")]
+    #[cfg(any(feature = "cuda", feature = "cuda-oxide"))]
     c.bench_function("normal distribution f32 (cuda)", |b| {
         b.iter(|| {
             let _ = diffusionx::gpu::random::randn(black_box(N), black_box(0.0), black_box(1.0))
@@ -71,7 +71,7 @@ fn criterion_benchmark(c: &mut Criterion) {
         })
     });
 
-    #[cfg(feature = "cuda")]
+    #[cfg(any(feature = "cuda", feature = "cuda-oxide"))]
     c.bench_function("exponential distribution f32 (cuda)", |b| {
         b.iter(|| {
             let _ = diffusionx::gpu::random::randexp(black_box(N)).unwrap();
@@ -97,7 +97,7 @@ fn criterion_benchmark(c: &mut Criterion) {
         })
     });
 
-    #[cfg(feature = "cuda")]
+    #[cfg(any(feature = "cuda", feature = "cuda-oxide"))]
     c.bench_function("stable distribution f32 (cuda)", |b| {
         b.iter(|| {
             let _ = diffusionx::gpu::random::standard_stable_rands(

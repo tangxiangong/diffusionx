@@ -1,56 +1,83 @@
-#[cfg(any(
-    all(feature = "cuda", not(feature = "metal")),
-    all(feature = "metal", not(feature = "cuda"))
-))]
+#[cfg(any(feature = "cuda", feature = "cuda-oxide", feature = "metal"))]
 use std::{env, path::PathBuf, process::Command};
 
-#[cfg(not(any(feature = "cuda", feature = "metal")))]
-fn main() {}
+#[cfg(any(
+    all(feature = "cuda", feature = "cuda-oxide"),
+    all(feature = "cuda", feature = "metal"),
+    all(feature = "cuda-oxide", feature = "metal")
+))]
+compile_error!("Select only one GPU backend: cuda, cuda-oxide or metal");
 
-#[cfg(all(feature = "cuda", feature = "metal"))]
 fn main() {
-    panic!("Cannot enable both CUDA and Metal features");
+    #[cfg(feature = "metal")]
+    build_metal();
+    #[cfg(any(feature = "cuda", feature = "cuda-oxide"))]
+    build_cuda();
 }
 
-#[cfg(all(feature = "cuda", not(feature = "metal")))]
-fn main() {
+#[cfg(any(feature = "cuda", feature = "cuda-oxide"))]
+fn build_cuda() {
     println!("cargo:rerun-if-changed=build.rs");
-
-    let kernels = ["bm", "random", "levy", "ou"];
-
-    let out_dir = PathBuf::from(env::var("OUT_DIR").expect("OUT_DIR not set"));
-
-    for kernel in kernels {
-        let kernel_file = format!("kernels/cuda-kernel/{kernel}.cu");
-        println!("cargo:rerun-if-changed={kernel_file}");
-
-        let ptx_path = out_dir.join(format!("{kernel}.ptx"));
-
-        let status = Command::new("nvcc")
-            .args([
-                "-ptx",
-                &kernel_file,
-                "-o",
-                ptx_path.to_str().expect("Invalid PTX path"),
-            ])
-            .status()
-            .expect("Failed to execute nvcc. Is CUDA installed and nvcc in PATH?");
-
-        if !status.success() {
-            panic!("nvcc failed with status: {status}");
+    let out_dir = PathBuf::from(env::var_os("OUT_DIR").expect("Missing OUT_DIR"));
+    #[cfg(feature = "cuda")]
+    println!("cargo:rerun-if-changed=kernels/cuda-kernel/utils.cu");
+    #[cfg(feature = "cuda-oxide")]
+    {
+        let dir = PathBuf::from("kernels/cuda-kernel-rs");
+        assert!(
+            dir.join("Cargo.toml").is_file(),
+            "cuda-oxide requires a source checkout containing kernels/cuda-kernel-rs"
+        );
+        for input in ["src", "Cargo.toml", ".cargo/config.toml"] {
+            println!("cargo:rerun-if-changed={}", dir.join(input).display());
         }
+        let status = Command::new("rustup")
+            .args([
+                "run",
+                "1.99.1",
+                "cargo",
+                "oxide",
+                "build",
+                "--",
+                "--release",
+                "--examples",
+            ])
+            .current_dir(&dir)
+            .env("CARGO_TARGET_DIR", out_dir.join("cuda-kernel-rs"))
+            .env("CUDA_OXIDE_PTX_DIR", &out_dir)
+            .env_remove("RUSTC")
+            .env_remove("CARGO_ENCODED_RUSTFLAGS")
+            .status()
+            .expect("Failed to start cargo oxide build");
+        assert!(status.success(), "cargo oxide build failed: {status}");
+    }
 
-        let upper_kernel = kernel.to_uppercase();
-
+    for kernel in ["bm", "random", "levy", "ou"] {
+        let ptx_path = out_dir.join(format!("{kernel}.ptx"));
+        #[cfg(feature = "cuda")]
+        {
+            let kernel_file = format!("kernels/cuda-kernel/{kernel}.cu");
+            println!("cargo:rerun-if-changed={kernel_file}");
+            let status = Command::new("nvcc")
+                .arg("-ptx")
+                .arg(&kernel_file)
+                .arg("-o")
+                .arg(&ptx_path)
+                .status()
+                .expect("Failed to execute nvcc. Is CUDA installed and nvcc in PATH?");
+            assert!(status.success(), "nvcc failed with status: {status}");
+        }
+        assert!(ptx_path.is_file(), "Missing {}", ptx_path.display());
         println!(
-            "cargo:rustc-env={upper_kernel}_KERNEL_PTX={}",
+            "cargo:rustc-env={}_KERNEL_PTX={}",
+            kernel.to_uppercase(),
             ptx_path.display()
         );
     }
 }
 
-#[cfg(all(feature = "metal", not(feature = "cuda")))]
-fn main() {
+#[cfg(feature = "metal")]
+fn build_metal() {
     println!("cargo:rerun-if-changed=build.rs");
 
     let kernels = ["bm", "levy", "ou", "random"];

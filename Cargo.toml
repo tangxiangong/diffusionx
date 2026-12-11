@@ -21,6 +21,7 @@ name = "diffusionx"
 
 [features]
 cuda = ["dep:cudarc"]
+cuda-oxide = ["dep:cudarc"]
 default = ["mimalloc"]
 io = ["dep:csv"]
 metal = [
