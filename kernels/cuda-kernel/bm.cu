@@ -227,7 +227,7 @@ extern "C" __global__ void raw_moment(float *out,
  * @param seed Random seed for CURAND
  */
 extern "C" __global__ void central_moment(float *out,
-                                          int order, float mean, float start_position,
+                                          float mean, int order, float start_position,
                                           float diffusivity,
                                           float duration, float time_step,
                                           size_t particles,

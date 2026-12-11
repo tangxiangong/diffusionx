@@ -414,8 +414,8 @@ frac_raw_moment(float *out, float alpha, float start_position, float order,
  * @param seed Random seed for CURAND
  */
 extern "C" __global__ void
-frac_central_moment(float *out, float mean, float alpha, float start_position,
-                    float order, float duration, float time_step,
+frac_central_moment(float *out, float mean, float order, float alpha,
+                    float start_position, float duration, float time_step,
                     float inv_alpha, float one_minus_alpha_div_alpha,
                     size_t particles, unsigned long long seed)
 {
