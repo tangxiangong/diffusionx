@@ -189,9 +189,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 #### Rust CUDA kernels
 
-Use a full source checkout for `cuda-oxide`. Cargo excludes the nested
-`kernels/cuda-kernel-rs` package from the published `diffusionx` archive.
-The Rust backend builds `bm.ptx`, `ou.ptx`, `levy.ptx` and `random.ptx`.
+The `diffusionx` package includes the Rust kernel sources. Enabling `cuda-oxide`
+builds `bm.ptx`, `ou.ptx`, `levy.ptx` and `random.ptx` in Cargo's output directory.
 The host uses the same `cudarc` launches and cuRAND
 uniform and normal generators as `cuda`. Install the [cuda-oxide prerequisites](https://nvidia.github.io/cuda-rust/cuda-oxide/getting-started/installation.html)
 and run the following from the repository root on a CUDA machine.
@@ -202,8 +201,8 @@ cargo +1.99.1 install --git https://github.com/NVIDIA/cuda-rust.git --rev 645037
 cargo test --features cuda-oxide --lib gpu::cuda
 ```
 
-To check the device code and run the CPU arithmetic tests without a GPU,
-run `cargo test --examples` from `kernels/cuda-kernel-rs`.
+Run `cargo test --test cuda_kernels` from the repository root to test the
+kernel arithmetic on the CPU without a CUDA installation.
 
 ## Architecture and Extensibility
 

@@ -1,13 +1,18 @@
 //! CUDA Ornstein–Uhlenbeck moment kernels.
 
 #[macro_use]
+#[cfg(not(test))]
 mod utils;
+#[cfg(not(test))]
 mod math;
+#[cfg(not(test))]
 mod normal;
+#[cfg(not(test))]
 mod xorwow;
-use math::power;
-use normal::{Normal, sqrt};
-use utils::full_steps;
+#[cfg(not(test))]
+use crate::math::power;
+use crate::normal::{Normal, sqrt};
+use crate::utils::full_steps;
 
 fn ou(start: f32, theta: f32, sigma: f32, duration: f32, dt: f32, seed: u64, particle: u64) -> f32 {
     let mut rng = Normal::new(seed, particle);

@@ -1,3 +1,4 @@
+#[cfg(not(test))]
 use cuda_device::{
     SharedArray,
     atomic::{AtomicOrdering, DeviceAtomicF32},
@@ -16,6 +17,7 @@ pub(super) fn full_steps(duration: f32, dt: f32) -> u64 {
 }
 
 // All lanes, including padding lanes, must reach the barrier.
+#[cfg(not(test))]
 #[inline(always)]
 pub(super) unsafe fn accumulate(out: *mut f32, value: f32) {
     static mut SUMS: SharedArray<f32, 8> = SharedArray::UNINIT;
@@ -43,6 +45,7 @@ pub(super) unsafe fn accumulate(out: *mut f32, value: f32) {
 // Parameter order is the cudarc launch ABI. The host normalizes the sum.
 macro_rules! moment {
     ($name:ident ($($arg:ident: $ty:ty),*) => $process:ident($($param:expr),*) |$x:ident| $value:expr) => {
+        #[cfg(not(test))]
         #[cuda_device::kernel]
         #[allow(clippy::too_many_arguments)] // Positional CUDA launch ABI.
         unsafe fn $name(out: *mut f32, $($arg: $ty,)* particles: u64, seed: u64) {

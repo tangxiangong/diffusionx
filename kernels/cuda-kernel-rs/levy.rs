@@ -1,11 +1,14 @@
 //! CUDA Lévy process moment kernels.
 
 #[macro_use]
+#[cfg(not(test))]
 mod utils;
+#[cfg(not(test))]
 mod math;
+#[cfg(not(test))]
 mod philox;
-use math::power;
-use utils::full_steps;
+use crate::math::power;
+use crate::utils::full_steps;
 
 #[allow(clippy::too_many_arguments)]
 fn levy(
@@ -18,9 +21,9 @@ fn levy(
     seed: u64,
     particle: u64,
 ) -> f32 {
+    use crate::math::{cos, sin};
+    use crate::philox::angle_and_weight;
     use core::f32::consts::{FRAC_2_PI, FRAC_PI_2};
-    use math::{cos, sin};
-    use philox::angle_and_weight;
 
     let steps = full_steps(duration, dt);
     let last = duration - steps as f32 * dt;
@@ -71,12 +74,13 @@ mod tests {
 
     #[test]
     fn levy_consumes_both_philox_pairs_and_scales_the_tail() {
-        let (a, _, c, _) = philox::philox(13, 3, 0);
-        let angle =
-            |bits| math::uniform(bits) * core::f32::consts::PI - core::f32::consts::FRAC_PI_2;
+        let (a, _, c, _) = crate::philox::philox(13, 3, 0);
+        let angle = |bits| {
+            crate::math::uniform(bits) * core::f32::consts::PI - core::f32::consts::FRAC_PI_2
+        };
         let expected = 2.0 + 0.25 * angle(a).tan() + 0.125 * angle(c).tan();
         assert!((levy(1.0, 2.0, 0.375, 0.25, 1.0, 0.0, 13, 3) - expected).abs() < 1e-5);
-        let (v, w) = philox::angle_and_weight(13, 3, 0);
+        let (v, w) = crate::philox::angle_and_weight(13, 3, 0);
         let increment =
             1.5 * v.sin() / v.cos().powf(2.0 / 3.0) * ((v - 1.5 * v).cos() / w).powf(-1.0 / 3.0);
         let expected = 2.0 + 0.25_f32.powf(2.0 / 3.0) * increment;

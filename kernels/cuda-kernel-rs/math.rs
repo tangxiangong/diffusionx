@@ -45,3 +45,11 @@ pub(super) fn power(x: f32, order: f32) -> f32 {
 pub(super) fn uniform(bits: u32) -> f32 {
     (bits as f32 + 0.5) * (1.0 / 4_294_967_296.0)
 }
+
+#[test]
+fn moment_powers_preserve_sign_and_zero_order() {
+    assert_eq!(power(-2.0, 3.0), -8.0);
+    assert_eq!(power(-2.0, 2.0), 4.0);
+    assert_eq!(power(0.0, 0.0), 1.0);
+    assert_eq!(power(4.0, 0.5), 2.0);
+}

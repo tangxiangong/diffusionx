@@ -1,13 +1,17 @@
 //! CUDA exponential and standard stable random samples.
 
+#[cfg(not(test))]
 mod math;
+#[cfg(not(test))]
 mod philox;
+#[cfg(not(test))]
 mod xorwow;
 
+use crate::math::{cos, ln, power, sin, uniform};
+use crate::philox::angle_and_weight;
 use core::f32::consts::{FRAC_2_PI, FRAC_PI_2};
+#[cfg(not(test))]
 use cuda_device::{kernel, thread};
-use math::{cos, ln, power, sin, uniform};
-use philox::angle_and_weight;
 
 #[allow(clippy::too_many_arguments)]
 fn stable(
@@ -33,15 +37,17 @@ fn stable(
     scale * c1 * c2
 }
 
+#[cfg(not(test))]
 #[kernel]
 unsafe fn randexp(out: *mut f32, len: u64, seed: u64) {
     let i = thread::index_1d().get();
     if (i as u64) < len {
-        let mut rng = xorwow::Xorwow::new(seed, i as u64);
+        let mut rng = crate::xorwow::Xorwow::new(seed, i as u64);
         unsafe { *out.add(i) = -ln(uniform(rng.next())) };
     }
 }
 
+#[cfg(not(test))]
 #[kernel]
 #[allow(clippy::too_many_arguments)]
 unsafe fn standard_stable_rand(
@@ -65,7 +71,7 @@ unsafe fn standard_stable_rand(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use philox::philox;
+    use crate::philox::philox;
 
     #[test]
     fn philox_matches_random123_vectors() {
@@ -82,6 +88,9 @@ mod tests {
             (0xd16cfe09, 0x94fdcceb, 0x5001e420, 0x24126ea1)
         );
         assert!(uniform(0) > 0.0 && uniform(u32::MAX) == 1.0);
+        let (angle, weight) = angle_and_weight(0, 0, 0);
+        assert!((angle - (uniform(0x6627e8d5) * core::f32::consts::PI - FRAC_PI_2)).abs() < 1e-6);
+        assert!((weight + uniform(0xe169c58d).ln()).abs() < 1e-6);
     }
 
     #[test]

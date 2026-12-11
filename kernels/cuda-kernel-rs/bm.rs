@@ -1,13 +1,18 @@
 //! CUDA Brownian motion moment kernels.
 
 #[macro_use]
+#[cfg(not(test))]
 mod utils;
+#[cfg(not(test))]
 mod math;
+#[cfg(not(test))]
 mod normal;
+#[cfg(not(test))]
 mod xorwow;
-use math::power;
-use normal::{Normal, sqrt};
-use utils::full_steps;
+#[cfg(not(test))]
+use crate::math::power;
+use crate::normal::{Normal, sqrt};
+use crate::utils::full_steps;
 
 fn bm(start: f32, diffusion: f32, duration: f32, dt: f32, seed: u64, particle: u64) -> f32 {
     let mut rng = Normal::new(seed, particle);
@@ -49,9 +54,9 @@ mod tests {
     fn brownian_last_increment_and_cached_normal() {
         assert_eq!(full_steps(1.0, 0.25), 3);
         assert_eq!(full_steps(0.25, 0.25), 0);
-        let mut rng = xorwow::Xorwow::new(42, 257);
-        let radius = (-2.0 * math::uniform(rng.next()).ln()).sqrt();
-        let angle = core::f32::consts::TAU * math::uniform(rng.next());
+        let mut rng = crate::xorwow::Xorwow::new(42, 257);
+        let radius = (-2.0 * crate::math::uniform(rng.next()).ln()).sqrt();
+        let angle = core::f32::consts::TAU * crate::math::uniform(rng.next());
         let expected = 2.0 + 0.5 * radius * angle.sin() + 0.25 * radius * angle.cos();
         assert!((bm(2.0, 0.5, 0.3125, 0.25, 42, 257) - expected).abs() < 1e-6);
     }
