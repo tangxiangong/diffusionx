@@ -1,4 +1,8 @@
-//! Generate Lévy stable distribution random numbers.
+//! Generate Lévy stable random variables in the S1 parameterization.
+//!
+//! For index one, scaling by sigma requires the location adjustment
+//! `2 * beta * sigma * ln(sigma) / pi`. At index two the variance is
+//! `2 * sigma^2` and skewness has no effect.
 //!
 //! For the Gaussian distribution, see [crate::random::normal].
 //!
@@ -54,13 +58,39 @@ pub(crate) struct StableConstants<T: FloatExt = f64> {
     s: T,
 }
 
+// The CMS transform is singular at either angular endpoint.
+#[inline]
+fn open_angle<T: FloatExt + SampleUniform, R: Rng + ?Sized>(rng: &mut R) -> T {
+    loop {
+        let v = rng.random_range(-T::FRAC_PI_2()..T::FRAC_PI_2());
+        if v.abs() < T::FRAC_PI_2() {
+            return v;
+        }
+    }
+}
+
 impl<T: FloatExt> StableConstants<T> {
     #[inline]
     pub fn new(alpha: T, beta: T) -> Self {
         let inv_alpha = T::one() / alpha;
         let one_minus_alpha_div_alpha = (T::one() - alpha) * inv_alpha;
-        let tmp = beta * (alpha * T::FRAC_PI_2()).tan();
-        let b = tmp.atan() * inv_alpha;
+        let tmp = if alpha == T::from(2).unwrap() || alpha == T::one() {
+            T::zero()
+        } else {
+            // Reduce the argument before evaluating the tangent close to
+            // alpha = 1, where rounding alpha*pi/2 is ill conditioned.
+            let tangent = if (alpha - T::one()).abs() < T::from(0.5).unwrap() {
+                T::one() / ((T::one() - alpha) * T::FRAC_PI_2()).tan()
+            } else {
+                (alpha * T::FRAC_PI_2()).tan()
+            };
+            beta * tangent
+        };
+        let b = if alpha < T::one() && beta.abs() == T::one() {
+            beta * T::FRAC_PI_2()
+        } else {
+            tmp.atan() * inv_alpha
+        };
         let s = (T::one() + tmp * tmp).powf(T::from(0.5).unwrap() * inv_alpha);
         Self {
             inv_alpha,
@@ -165,12 +195,14 @@ where
     T: FloatExt + SampleUniform,
     Exp1: Distribution<T>,
 {
-    let v = rng.random_range(-T::FRAC_PI_2()..T::FRAC_PI_2());
+    let v = open_angle::<T, _>(rng);
     let w: T = rng.sample(Exp1);
+    if alpha == T::from(2).unwrap() {
+        return T::from(2).unwrap() * w.sqrt() * v.sin();
+    }
     let v_plus_b = v + c.b;
     let cos_v = v.cos();
-    // alpha * sin(v + b) / cos(v)^(1/alpha)
-    let c1 = alpha * v_plus_b.sin() / cos_v.powf(c.inv_alpha);
+    let c1 = (alpha * v_plus_b).sin() / cos_v.powf(c.inv_alpha);
     // ((cos(v - alpha*(v+b)) / w))^((1-alpha)/alpha)
     let c2 = ((v - alpha * v_plus_b).cos() / w).powf(c.one_minus_alpha_div_alpha);
     c.s * c1 * c2
@@ -183,8 +215,11 @@ where
     T: FloatExt + SampleUniform,
     Exp1: Distribution<T>,
 {
-    let v = rng.random_range(-T::FRAC_PI_2()..T::FRAC_PI_2());
+    let v = open_angle::<T, _>(rng);
     let w: T = rng.sample(Exp1);
+    if beta == T::zero() {
+        return v.tan();
+    }
     let half_pi_plus_beta_v = T::FRAC_PI_2() + beta * v;
     let c1 = half_pi_plus_beta_v * v.tan();
     let c2 = ((T::FRAC_PI_2() * w * v.cos()) / half_pi_plus_beta_v).ln() * beta;
@@ -197,7 +232,7 @@ where
     Exp1: Distribution<T>,
 {
     fn sample<R: Rng + ?Sized>(&self, rng: &mut R) -> T {
-        if (self.alpha - T::one()).abs() > T::epsilon() {
+        if self.alpha != T::one() {
             sample_standard_alpha(self.alpha, self.beta, rng)
         } else {
             sample_standard_alpha_one(self.alpha, self.beta, rng)
@@ -249,10 +284,10 @@ impl<T: FloatExt> Stable<T> {
         if !(-T::one()..=T::one()).contains(&beta) {
             return Err(StableError::InvalidSkewness.into());
         }
-        if sigma <= T::zero() || sigma.is_nan() {
+        if !sigma.is_finite() || sigma <= T::zero() {
             return Err(StableError::InvalidScale.into());
         }
-        if mu.is_nan() {
+        if !mu.is_finite() {
             return Err(StableError::InvalidLocation.into());
         }
         Ok(Self {
@@ -350,6 +385,29 @@ impl<T: FloatExt> StandardSkewStable<T> {
         Ok(Self(alpha))
     }
 
+    // Positive S1 specialization of CMS. Combine the time scale with
+    // the sample in log space so a tiny dt^(1/alpha) never multiplies infinity.
+    fn draw_scaled<R: Rng + ?Sized>(&self, dt: T, rng: &mut R) -> T {
+        let alpha = self.0.to_f64().unwrap();
+        let u: f64 = rng.sample(rand::distr::Open01);
+        let angle = std::f64::consts::PI * u;
+        let w: f64 = rng.sample(Exp1);
+        let log_scale = ((1. - alpha) * std::f64::consts::FRAC_PI_2).sin().ln();
+        let log_jump = (alpha * angle).sin().ln()
+            + (dt.to_f64().unwrap().ln() - log_scale - angle.sin().ln()
+                + (1. - alpha) * (((1. - alpha) * angle).sin().ln() - w.ln()))
+                / alpha;
+        T::from(log_jump.exp()).unwrap_or(T::infinity())
+    }
+
+    pub(crate) fn increment<R: Rng + ?Sized>(&self, dt: T, rng: &mut R) -> XResult<T> {
+        let jump = self.draw_scaled(dt, rng);
+        if !jump.is_finite() || jump <= T::zero() {
+            return Err(StableError::InvalidScale.into());
+        }
+        Ok(jump)
+    }
+
     /// Get the index of stability
     pub fn get_index(&self) -> T {
         self.0
@@ -393,7 +451,7 @@ where
         if alpha <= T::zero() || alpha >= T::one() || alpha.is_nan() {
             panic!("Invalid skew index");
         }
-        sample_standard_alpha(self.0, T::one(), rng)
+        self.draw_scaled(T::one(), rng)
     }
 }
 
@@ -416,8 +474,8 @@ impl<T: FloatExt> SymmetricStandardStable<T> {
     /// let stable = SymmetricStandardStable::new(0.7).unwrap();
     /// ```
     pub fn new(alpha: T) -> XResult<Self> {
-        if alpha <= T::zero() || alpha >= T::from(2).unwrap() || alpha.is_nan() {
-            return Err(StableError::InvalidSkewIndex.into());
+        if alpha <= T::zero() || alpha > T::from(2).unwrap() || alpha.is_nan() {
+            return Err(StableError::InvalidIndex.into());
         }
         Ok(Self(alpha))
     }
@@ -465,7 +523,7 @@ where
         if alpha <= T::zero() || alpha > T::from(2).unwrap() || alpha.is_nan() {
             panic!("Invalid stability index");
         }
-        if (alpha - T::one()).abs() > T::epsilon() {
+        if alpha != T::one() {
             let inv_alpha = T::one() / alpha;
             let one_minus_alpha_div_alpha = (T::one() - alpha) * inv_alpha;
             sample_sym_standard_alpha_with_constants(
@@ -536,7 +594,7 @@ where
     if !(-T::one()..=T::one()).contains(&beta) {
         return Err(StableError::InvalidSkewness.into());
     }
-    if (alpha - T::one()).abs() < T::epsilon() {
+    if alpha == T::one() {
         if n <= STABLE_PAR_THRESHOLD {
             let mut rng = Xoshiro256PlusPlus::from_rng(&mut rand::rng());
             Ok((0..n)
@@ -634,13 +692,13 @@ where
     if !(-T::one()..=T::one()).contains(&beta) {
         return Err(StableError::InvalidSkewness.into());
     }
-    if sigma <= T::zero() || sigma.is_nan() {
+    if !sigma.is_finite() || sigma <= T::zero() {
         return Err(StableError::InvalidScale.into());
     }
-    if mu.is_nan() {
+    if !mu.is_finite() {
         return Err(StableError::InvalidLocation.into());
     }
-    if (alpha - T::one()).abs() < T::epsilon() {
+    if alpha == T::one() {
         let correction = two * beta * sigma * sigma.ln() / T::PI();
         if n <= STABLE_PAR_THRESHOLD {
             let mut rng = Xoshiro256PlusPlus::from_rng(&mut rand::rng());
@@ -736,18 +794,16 @@ where
     if alpha <= T::zero() || alpha >= T::one() || alpha.is_nan() {
         return Err(StableError::InvalidSkewIndex.into());
     }
-    let constants = StableConstants::new(alpha, T::one());
+    let law = StandardSkewStable::new(alpha)?;
     if n <= STABLE_PAR_THRESHOLD {
         let mut rng = Xoshiro256PlusPlus::from_rng(&mut rand::rng());
-        Ok((0..n)
-            .map(|_| sample_standard_alpha_with_constants(&constants, alpha, &mut rng))
-            .collect())
+        Ok((0..n).map(|_| law.sample(&mut rng)).collect())
     } else {
         Ok((0..n)
             .into_par_iter()
             .map_init(
                 || Xoshiro256PlusPlus::from_rng(&mut rand::rng()),
-                |r, _| sample_standard_alpha_with_constants(&constants, alpha, r),
+                |r, _| law.sample(r),
             )
             .collect())
     }
@@ -765,11 +821,13 @@ where
     T: FloatExt + SampleUniform,
     Exp1: Distribution<T>,
 {
-    let v = rng.random_range(-T::FRAC_PI_2()..T::FRAC_PI_2());
+    let v = open_angle::<T, _>(rng);
     let w: T = rng.sample(Exp1);
+    if alpha == T::from(2).unwrap() {
+        return T::from(2).unwrap() * w.sqrt() * v.sin();
+    }
     let cos_v = v.cos();
-    // alpha * sin(v + b) / cos(v)^(1/alpha)
-    let c1 = alpha * v.sin() / cos_v.powf(inv_alpha);
+    let c1 = (alpha * v).sin() / cos_v.powf(inv_alpha);
     // ((cos(v - alpha*(v+b)) / w))^((1-alpha)/alpha)
     let c2 = ((v - alpha * v).cos() / w).powf(one_minus_alpha_div_alpha);
     c1 * c2
@@ -797,7 +855,7 @@ where
     T: FloatExt + SampleUniform,
     Exp1: Distribution<T>,
 {
-    let v = rng.random_range(-T::FRAC_PI_2()..T::FRAC_PI_2());
+    let v = open_angle::<T, _>(rng);
     v.tan()
 }
 
@@ -850,7 +908,7 @@ where
     if alpha <= T::zero() || alpha > T::from(2).unwrap() || alpha.is_nan() {
         return Err(StableError::InvalidIndex.into());
     }
-    if (alpha - T::one()).abs() < T::epsilon() {
+    if alpha == T::one() {
         if n <= STABLE_PAR_THRESHOLD {
             let mut rng = Xoshiro256PlusPlus::from_rng(&mut rand::rng());
             Ok((0..n)
@@ -904,6 +962,52 @@ mod tests {
     use super::*;
     use num_traits::Float;
     use rand::rng;
+
+    #[test]
+    fn positive_s1_laplace_transform_includes_the_scale_factor() {
+        let mut rng = Xoshiro256PlusPlus::seed_from_u64(41);
+        for alpha in [0.25_f64, 0.5, 0.8] {
+            let law = StandardSkewStable::new(alpha).unwrap();
+            let dt = 0.4;
+            let s = 0.75_f64;
+            let mean = (0..32768)
+                .map(|_| (-s * law.increment(dt, &mut rng).unwrap()).exp())
+                .sum::<f64>()
+                / 32768.;
+            let expected =
+                (-dt * s.powf(alpha) / (alpha * std::f64::consts::FRAC_PI_2).cos()).exp();
+            assert!((mean - expected).abs() < 0.015);
+        }
+    }
+
+    #[test]
+    fn characteristic_functions_match_s1() {
+        use rand::SeedableRng;
+        let mut rng = Xoshiro256PlusPlus::seed_from_u64(23);
+        let u = 0.6_f64;
+        for (alpha, beta) in [(0.5_f64, 1.), (1., 0.5), (1.5, -0.7), (2., 0.)] {
+            let law = StandardStable::new(alpha, beta).unwrap();
+            let attenuation = u.powf(alpha);
+            let phase = if alpha == 1. {
+                -beta * u * std::f64::consts::FRAC_2_PI * u.ln()
+            } else {
+                beta * attenuation * (alpha * std::f64::consts::FRAC_PI_2).tan()
+            };
+            let n = 65536;
+            let (re, im) = (0..n).fold((0., 0.), |(re, im), _| {
+                let (s, c) = (u * law.sample(&mut rng)).sin_cos();
+                (re + c, im + s)
+            });
+            assert!((re / n as f64 - (-attenuation).exp() * phase.cos()).abs() < 0.015);
+            assert!((im / n as f64 - (-attenuation).exp() * phase.sin()).abs() < 0.015);
+        }
+        let normal = SymmetricStandardStable::new(2_f64).unwrap();
+        let variance = (0..32768)
+            .map(|_| normal.sample(&mut rng).powi(2))
+            .sum::<f64>()
+            / 32768.;
+        assert!((variance - 2.).abs() < 0.08);
+    }
 
     #[test]
     fn test_sample_standard_alpha() {

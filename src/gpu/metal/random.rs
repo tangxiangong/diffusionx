@@ -32,15 +32,20 @@ static EXP_PIPELINE: LazyLock<XResult<Retained<MetalPipeline>>> = LazyLock::new(
 
 /// Generate standard stable random numbers on Metal GPU
 pub fn standard_stable_rands(alpha: f32, beta: f32, len: usize) -> XResult<Vec<f32>> {
+    crate::random::stable::StandardStable::new(alpha, beta)?;
     let queue = METAL_QUEUE.as_ref().map_err(Clone::clone)?;
     let pipeline = STANDARD_STABLE_PIPELINE.as_ref().map_err(Clone::clone)?;
 
-    let (inv_alpha, one_minus_alpha_div_alpha, b, s) = if (alpha - 1.0).abs() < 1e-3 {
+    let (inv_alpha, one_minus_alpha_div_alpha, b, s) = if alpha == 1.0 {
         (0.0f32, 0.0f32, 0.0f32, 0.0f32)
     } else {
         let inv_alpha = 1.0 / alpha;
         let one_minus_alpha_div_alpha = (1.0 - alpha) * inv_alpha;
-        let tmp = beta * (alpha * std::f32::consts::FRAC_PI_2).tan();
+        let tmp = if alpha == 2.0 {
+            0.0
+        } else {
+            (f64::from(beta) * (f64::from(alpha) * std::f64::consts::FRAC_PI_2).tan()) as f32
+        };
         let b = tmp.atan() * inv_alpha;
         let s = (1.0 + tmp * tmp).powf(0.5 * inv_alpha);
         (inv_alpha, one_minus_alpha_div_alpha, b, s)
@@ -186,6 +191,28 @@ mod tests {
         assert_eq!(values.len(), 128);
         assert!(values.iter().all(|value| value.is_finite()));
         assert!(values.iter().all(|value| *value >= 0.0));
+    }
+
+    #[test]
+    fn metal_stable_samples_follow_the_s1_characteristic_function() {
+        let u = 0.6_f64;
+        for (alpha, beta) in [(0.5_f32, 1.0_f32), (1., 0.75), (1.5, -0.5), (2., 0.)] {
+            let values = standard_stable_rands(alpha, beta, 65536).unwrap();
+            let alpha = f64::from(alpha);
+            let beta = f64::from(beta);
+            let amplitude = u.powf(alpha);
+            let phase = if alpha == 1. {
+                -std::f64::consts::FRAC_2_PI * beta * u * u.ln()
+            } else {
+                beta * amplitude * (std::f64::consts::FRAC_PI_2 * alpha).tan()
+            };
+            let (re, im) = values.iter().fold((0., 0.), |(a, b), &x| {
+                let (sin, cos) = (u * f64::from(x)).sin_cos();
+                (a + cos, b + sin)
+            });
+            assert!((re / values.len() as f64 - (-amplitude).exp() * phase.cos()).abs() < 0.035);
+            assert!((im / values.len() as f64 - (-amplitude).exp() * phase.sin()).abs() < 0.035);
+        }
     }
 
     #[test]

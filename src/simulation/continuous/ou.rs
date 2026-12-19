@@ -1,9 +1,10 @@
 //! Ornstein-Uhlenbeck process simulation
 
-use crate::{FloatExt, XResult, check_duration_time_step, random::normal, simulation::prelude::*};
-use rand::SeedableRng;
+use crate::{
+    FloatExt, SimulationError, XResult, check_duration_time_step, random::normal,
+    simulation::prelude::*,
+};
 use rand_distr::{Distribution, StandardNormal};
-use rand_xoshiro::Xoshiro256PlusPlus;
 
 /// Ornstein-Uhlenbeck process.
 ///
@@ -39,6 +40,8 @@ impl<T: FloatExt> OrnsteinUhlenbeck<T> {
     /// * `sigma` - The diffusion coefficient controlling the noise intensity.
     /// * `start_position` - The initial position x0 of the process.
     ///
+    /// Returns an error if any parameter is non-finite.
+    ///
     /// # Example
     ///
     /// ```rust
@@ -47,6 +50,11 @@ impl<T: FloatExt> OrnsteinUhlenbeck<T> {
     /// let ou = OrnsteinUhlenbeck::new(1.0, 1.0, 0.0).unwrap();
     /// ```
     pub fn new(theta: T, sigma: T, start_position: T) -> XResult<Self> {
+        if !theta.is_finite() || !sigma.is_finite() || !start_position.is_finite() {
+            return Err(
+                SimulationError::InvalidParameters("OU parameters must be finite".into()).into(),
+            );
+        }
         Ok(Self {
             theta,
             sigma,
@@ -74,8 +82,35 @@ impl<T: FloatExt> ContinuousProcess<T> for OrnsteinUhlenbeck<T>
 where
     StandardNormal: Distribution<T>,
 {
+    fn process_kind(&self) -> ProcessKind {
+        if self.theta == T::zero() {
+            ProcessKind::Levy
+        } else {
+            ProcessKind::Markov
+        }
+    }
+
     fn start(&self) -> T {
         self.start_position
+    }
+
+    fn stepper(
+        &self,
+        duration: T,
+        time_step: T,
+        _domain: (T, T),
+    ) -> XResult<Option<Stepper<'_, T>>> {
+        let mut rng = rand::rng();
+        let params = ou_step_params(self.theta, self.sigma, time_step);
+        grid_stepper(self.start(), duration, time_step, move |x, _, dt| {
+            let (decay, sigma) = if dt == time_step {
+                params
+            } else {
+                ou_step_params(self.theta, self.sigma, dt)
+            };
+            Ok(x * decay + sigma * normal::standard_rand_with_rng::<T, _>(&mut rng))
+        })
+        .map(Some)
     }
 
     fn simulate(&self, duration: T, time_step: T) -> XResult<(Vec<T>, Vec<T>)> {
@@ -99,14 +134,16 @@ where
 
 #[inline]
 fn ou_step_params<T: FloatExt>(theta: T, sigma: T, dt: T) -> (T, T) {
-    if theta.abs() <= T::epsilon() {
+    let exponent = -theta * dt;
+    if exponent == T::zero() {
         return (T::one(), sigma.abs() * dt.sqrt());
     }
 
     let two = T::from(2).unwrap();
-    let decay = (-theta * dt).exp();
-    let variance = sigma * sigma * (T::one() - (-two * theta * dt).exp()) / (two * theta);
-    (decay, variance.max(T::zero()).sqrt())
+    let decay = exponent.exp();
+    // Scale the standard deviation, avoiding overflow in sigma² and 2*theta.
+    let variance = -(two * exponent).exp_m1() / theta / two;
+    (decay, sigma.abs() * variance.sqrt())
 }
 
 /// Simulate the Ornstein-Uhlenbeck process.
@@ -142,42 +179,23 @@ pub fn simulate_ou<T: FloatExt>(
 where
     StandardNormal: Distribution<T>,
 {
-    check_duration_time_step(duration, time_step)?;
-
-    let num_steps = (duration / time_step).ceil().to_usize().unwrap();
-
-    let mut t = Vec::with_capacity(num_steps + 1);
-    let mut x = Vec::with_capacity(num_steps + 1);
-
-    t.push(T::zero());
-    x.push(start_position);
-
-    let mut current_t = T::zero();
-    let mut current_x = start_position;
-
-    let (step_decay, step_std_dev) = ou_step_params(theta, sigma, time_step);
-    let mut rng = Xoshiro256PlusPlus::from_rng(&mut rand::rng());
-    for _ in 0..num_steps - 1 {
-        current_x = current_x * step_decay
-            + step_std_dev * normal::standard_rand_with_rng::<T, _>(&mut rng);
-        current_t += time_step;
-        t.push(current_t);
-        x.push(current_x);
-    }
-
-    let last_step = duration - current_t;
-    let (last_decay, last_std_dev) = ou_step_params(theta, sigma, last_step);
-    current_x =
-        current_x * last_decay + last_std_dev * normal::standard_rand_with_rng::<T, _>(&mut rng);
-    x.push(current_x);
-    t.push(duration);
-
-    Ok((t, x))
+    super::path(
+        &OrnsteinUhlenbeck::new(theta, sigma, start_position)?,
+        duration,
+        time_step,
+    )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ou_noise_scale_stays_finite_for_large_coefficients() {
+        let (_, scale) = ou_step_params(1e300_f64, 1e200, 1.);
+        assert!((scale / 1e50 - std::f64::consts::FRAC_1_SQRT_2).abs() < 1e-14);
+        assert!(OrnsteinUhlenbeck::new(1., f64::NAN, 0.).is_err());
+    }
 
     #[test]
     fn test_simulate_ou() {

@@ -1,10 +1,6 @@
 //! Generalized Langevin equation and subordinated Langevin equation simulation
 
-use crate::{
-    FloatExt, SimulationError, XResult, check_duration_time_step,
-    random::{normal, stable},
-    simulation::{continuous::Subordinator, prelude::*},
-};
+use crate::{FloatExt, SimulationError, XResult, random::stable, simulation::prelude::*};
 use rand_distr::{Distribution, Exp1, StandardNormal, uniform::SampleUniform};
 
 /// Generalized Langevin equation.
@@ -55,7 +51,7 @@ where
     ///     GeneralizedLangevin::new(drift_func, diffusion_func, start_position, alpha).unwrap();
     /// ```
     pub fn new(drift_func: D, diffusion_func: G, start_position: T, alpha: T) -> XResult<Self> {
-        if alpha <= T::zero() || alpha > T::from(2).unwrap() {
+        if !alpha.is_finite() || alpha <= T::zero() || alpha > T::from(2).unwrap() {
             return Err(SimulationError::InvalidParameters(format!(
                 "The `alpha` must be in the range (0, 2], got {alpha:?}"
             ))
@@ -96,8 +92,28 @@ where
     G: Fn(T, T) -> T + Clone + Send + Sync,
     Exp1: Distribution<T>,
 {
+    fn process_kind(&self) -> ProcessKind {
+        ProcessKind::Markov
+    }
+
     fn start(&self) -> T {
         self.start_position
+    }
+
+    fn stepper(
+        &self,
+        duration: T,
+        time_step: T,
+        _domain: (T, T),
+    ) -> XResult<Option<Stepper<'_, T>>> {
+        let mut rng = rand::rng();
+        let power = T::one() / self.alpha;
+        let noise = stable::SymmetricStandardStable::new(self.alpha)?;
+        grid_stepper(self.start(), duration, time_step, move |x, t, dt| {
+            Ok(x + ((self.drift_func)(x, t) * dt
+                + (self.diffusion_func)(x, t) * noise.sample(&mut rng) * dt.powf(power)))
+        })
+        .map(Some)
     }
 
     fn simulate(&self, duration: T, time_step: T) -> XResult<(Vec<T>, Vec<T>)> {
@@ -112,32 +128,7 @@ where
     }
 
     fn displacement(&self, duration: T, time_step: T) -> XResult<T> {
-        check_duration_time_step(duration, time_step)?;
-
-        let drift = self.get_drift_func();
-        let diffusion = self.get_diffusion_func();
-        let num_steps = (duration / time_step).ceil().to_usize().unwrap();
-        let mut scale = time_step.powf(T::one() / self.alpha);
-
-        let mut current_t = T::zero();
-        let mut current_x = self.start_position;
-        let mut mu;
-        let mut diffusivity;
-
-        let noises = stable::sym_standard_rands(self.alpha, num_steps - 1)?;
-
-        for xi in noises {
-            mu = drift(current_x, current_t);
-            diffusivity = diffusion(current_x, current_t);
-            current_x += mu * time_step + diffusivity * xi * scale;
-            current_t += time_step;
-        }
-        let last_step = duration - current_t;
-        scale = last_step.powf(T::one() / self.alpha);
-        mu = drift(current_x, current_t);
-        diffusivity = diffusion(current_x, current_t);
-        current_x += mu * last_step + diffusivity * stable::sym_standard_rand(self.alpha)? * scale;
-        Ok(current_x - self.start_position)
+        super::displacement(self, duration, time_step)
     }
 }
 
@@ -190,49 +181,19 @@ where
     G: Fn(T, T) -> T + Send + Sync,
     Exp1: Distribution<T>,
 {
-    check_duration_time_step(duration, time_step)?;
-
-    let num_steps = (duration / time_step).ceil().to_usize().unwrap();
-
-    let mut t = Vec::with_capacity(num_steps + 1);
-    let mut x = Vec::with_capacity(num_steps + 1);
-
-    t.push(T::zero());
-    x.push(start_position);
-
-    let mut scale = time_step.powf(T::one() / alpha);
-
-    let mut current_x = start_position;
-    let mut current_t = T::zero();
-    let mut mu;
-    let mut diffusivity;
-
-    let noises = stable::sym_standard_rands(alpha, num_steps - 1)?;
-
-    for xi in noises {
-        mu = drift(current_x, current_t);
-        diffusivity = diffusion(current_x, current_t);
-        current_x += mu * time_step + diffusivity * xi * scale;
-        x.push(current_x);
-        current_t += time_step;
-        t.push(current_t);
-    }
-
-    let last_step = duration - current_t;
-    scale = last_step.powf(T::one() / alpha);
-    mu = drift(current_x, current_t);
-    diffusivity = diffusion(current_x, current_t);
-    current_x += mu * last_step + diffusivity * stable::sym_standard_rand(alpha)? * scale;
-    t.push(duration);
-    x.push(current_x);
-    Ok((t, x))
+    super::path(
+        &GeneralizedLangevin::new(drift, diffusion, start_position, alpha)?,
+        duration,
+        time_step,
+    )
 }
 
 /// Subordinated Langevin equation.
 ///
 /// $$dX(t) = f(X(t), t)\,dS(t) + g(X(t), t)\,dB(S(t)),\qquad X(0)=x_0.$$
 ///
-/// where \(S(t)\) is the alpha-stable subordinator.
+/// The clock has positive S1 stable increments with unit scale at time one
+/// and `0 < alpha < 1`. Both coefficients use the left endpoint in physical time.
 #[derive(Debug, Clone)]
 pub struct SubordinatedLangevin<D, G, T: FloatExt = f64>
 where
@@ -275,7 +236,7 @@ where
     /// let langevin = SubordinatedLangevin::new(drift, diffusion, start_position, alpha).unwrap();
     /// ```
     pub fn new(drift_func: D, diffusion_func: G, start_position: T, alpha: T) -> XResult<Self> {
-        if alpha <= T::zero() || alpha >= T::one() {
+        if !alpha.is_finite() || alpha <= T::zero() || alpha >= T::one() {
             return Err(SimulationError::InvalidParameters(format!(
                 "The `alpha` must be in the range (0, 1), got {alpha:?}"
             ))
@@ -317,8 +278,28 @@ where
     Exp1: Distribution<T>,
     StandardNormal: Distribution<T>,
 {
+    fn process_kind(&self) -> ProcessKind {
+        ProcessKind::Markov
+    }
+
     fn start(&self) -> T {
         self.start_position
+    }
+
+    fn stepper(
+        &self,
+        duration: T,
+        time_step: T,
+        _domain: (T, T),
+    ) -> XResult<Option<Stepper<'_, T>>> {
+        let mut rng = rand::rng();
+        let noise = stable::StandardSkewStable::new(self.alpha)?;
+        grid_stepper(self.start(), duration, time_step, move |x, t, dt| {
+            let ds = noise.increment(dt, &mut rng)?;
+            Ok(x + ((self.drift_func)(x, t) * ds
+                + (self.diffusion_func)(x, t) * StandardNormal.sample(&mut rng) * ds.sqrt()))
+        })
+        .map(Some)
     }
 
     fn simulate(&self, duration: T, time_step: T) -> XResult<(Vec<T>, Vec<T>)> {
@@ -333,33 +314,7 @@ where
     }
 
     fn displacement(&self, duration: T, time_step: T) -> XResult<T> {
-        check_duration_time_step(duration, time_step)?;
-
-        let (t, s) = Subordinator::new(self.alpha)?.simulate(duration, time_step)?;
-        let num_steps = t.len() - 1;
-
-        let drift = self.get_drift_func();
-        let diffusion = self.get_diffusion_func();
-
-        let mut current_x = self.start_position;
-        let mut mu;
-        let mut diffusivity;
-        let mut si;
-        let mut si_next;
-        let mut delta_s;
-
-        let noises = normal::standard_rands::<T>(num_steps);
-
-        for ((&ti, sis), xi) in t.iter().zip(s.windows(2)).take(num_steps).zip(noises) {
-            si = unsafe { *sis.get_unchecked(0) };
-            si_next = unsafe { *sis.get_unchecked(1) };
-            delta_s = si_next - si;
-            mu = drift(current_x, ti);
-            diffusivity = diffusion(current_x, ti);
-            current_x += mu * delta_s + diffusivity * xi * delta_s.sqrt();
-        }
-
-        Ok(current_x - self.start_position)
+        super::displacement(self, duration, time_step)
     }
 }
 
@@ -413,36 +368,11 @@ where
     Exp1: Distribution<T>,
     StandardNormal: Distribution<T>,
 {
-    check_duration_time_step(duration, time_step)?;
-
-    let (t, s) = Subordinator::new(alpha)?.simulate(duration, time_step)?;
-    let num_steps = t.len() - 1;
-
-    let mut x = Vec::with_capacity(num_steps + 1);
-    x.push(start_position);
-
-    let mut mu;
-    let mut diffusivity;
-    let mut si;
-    let mut si_next;
-    let mut delta_s;
-    let mut current_x = start_position;
-
-    let noises = normal::standard_rands::<T>(num_steps);
-
-    for ((&ti, sis), xi) in t.iter().zip(s.windows(2)).take(num_steps).zip(noises) {
-        si = unsafe { *sis.get_unchecked(0) };
-        si_next = unsafe { *sis.get_unchecked(1) };
-        delta_s = si_next - si;
-        mu = drift(current_x, ti);
-        diffusivity = diffusion(current_x, ti);
-
-        current_x += mu * delta_s + diffusivity * xi * delta_s.sqrt();
-
-        x.push(current_x);
-    }
-
-    Ok((t, x))
+    super::path(
+        &SubordinatedLangevin::new(drift, diffusion, start_position, alpha)?,
+        duration,
+        time_step,
+    )
 }
 
 #[cfg(test)]

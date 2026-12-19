@@ -19,7 +19,20 @@ use rand::prelude::*;
 use rand_distr::{Exp1, StandardNormal, uniform::SampleUniform};
 use rand_xoshiro::Xoshiro256PlusPlus;
 
-/// Asymmetric Lévy process
+// S1 scaling at alpha = 1 includes a shift. Without it two independent
+// increments do not have the same law as a single step of their total length.
+pub(super) fn scaled_increment<T: FloatExt>(sample: T, alpha: T, beta: T, dt: T) -> T {
+    if alpha == T::one() {
+        dt * (sample + T::FRAC_2_PI() * beta * dt.ln())
+    } else {
+        sample * dt.powf(T::one() / alpha)
+    }
+}
+
+/// Asymmetric Lévy process in the S1 parameterization.
+///
+/// The unit increment has scale one and location zero. For alpha = 1,
+/// the logarithmic shift preserves the increment law under subdivision.
 #[derive(Debug, Clone)]
 pub struct AsymmetricLevy<T: FloatExt = f64> {
     /// The starting position
@@ -47,7 +60,7 @@ impl<T: FloatExt> AsymmetricLevy<T> {
     /// let levy = AsymmetricLevy::new(0.0, 1.5, 0.4).unwrap();
     /// ```
     pub fn new(start_position: T, alpha: T, beta: T) -> XResult<Self> {
-        if alpha <= T::zero() || alpha > T::from(2.0).unwrap() {
+        if !alpha.is_finite() || alpha <= T::zero() || alpha > T::from(2.0).unwrap() {
             return Err(SimulationError::InvalidParameters(format!(
                 "The `alpha` must be in the range (0, 2], got {alpha:?}"
             ))
@@ -87,8 +100,33 @@ where
     Exp1: Distribution<T>,
     StandardNormal: Distribution<T>,
 {
+    fn process_kind(&self) -> ProcessKind {
+        ProcessKind::Levy
+    }
+
     fn start(&self) -> T {
         self.start_position
+    }
+
+    fn stepper(
+        &self,
+        duration: T,
+        time_step: T,
+        _domain: (T, T),
+    ) -> XResult<Option<Stepper<'_, T>>> {
+        let mut rng = rand::rng();
+        let constants = StableConstants::new(self.alpha, self.beta);
+        grid_stepper(self.start(), duration, time_step, move |x, _, dt| {
+            let xi = if (self.alpha - T::from(2).unwrap()).abs() < T::epsilon() {
+                T::from(2).unwrap().sqrt() * normal::standard_rand_with_rng::<T, _>(&mut rng)
+            } else if self.alpha == T::one() {
+                sample_standard_alpha_one(self.alpha, self.beta, &mut rng)
+            } else {
+                sample_standard_alpha_with_constants(&constants, self.alpha, &mut rng)
+            };
+            Ok(x + scaled_increment(xi, self.alpha, self.beta, dt))
+        })
+        .map(Some)
     }
 
     fn simulate(&self, duration: T, time_step: T) -> XResult<(Vec<T>, Vec<T>)> {
@@ -104,16 +142,15 @@ where
     fn displacement(&self, duration: T, time_step: T) -> XResult<T> {
         check_duration_time_step(duration, time_step)?;
 
-        let power = T::one() / self.alpha;
         let mut rng = Xoshiro256PlusPlus::from_rng(&mut rand::rng());
         let sample = if (self.alpha - T::from(2).unwrap()).abs() < T::epsilon() {
             T::from(2).unwrap().sqrt() * normal::standard_rand_with_rng::<T, _>(&mut rng)
-        } else if (self.alpha - T::one()).abs() < T::epsilon() {
+        } else if self.alpha == T::one() {
             sample_standard_alpha_one(self.alpha, self.beta, &mut rng)
         } else {
             sample_standard_alpha(self.alpha, self.beta, &mut rng)
         };
-        Ok(sample * duration.powf(power))
+        Ok(scaled_increment(sample, self.alpha, self.beta, duration))
     }
 }
 
@@ -146,49 +183,11 @@ where
     Exp1: Distribution<T>,
     StandardNormal: Distribution<T>,
 {
-    check_duration_time_step(duration, time_step)?;
-
-    let num_steps = (duration / time_step).ceil().to_usize().unwrap();
-    let power = T::one() / alpha;
-    let mut scale = time_step.powf(power);
-
-    let mut t = Vec::with_capacity(num_steps + 1);
-    let mut x = Vec::with_capacity(num_steps + 1);
-
-    t.push(T::zero());
-    x.push(start_position);
-
-    let mut current_x = start_position;
-    let mut current_t = T::zero();
-    let mut rng = Xoshiro256PlusPlus::from_rng(&mut rand::rng());
-    let constants = StableConstants::new(alpha, beta);
-    for _ in 0..num_steps - 1 {
-        let xi = if (alpha - T::from(2).unwrap()).abs() < T::epsilon() {
-            T::from(2).unwrap().sqrt() * normal::standard_rand_with_rng::<T, _>(&mut rng)
-        } else if (alpha - T::one()).abs() < T::epsilon() {
-            sample_standard_alpha_one(alpha, beta, &mut rng)
-        } else {
-            sample_standard_alpha_with_constants(&constants, alpha, &mut rng)
-        };
-        current_x += xi * scale;
-        x.push(current_x);
-        current_t += time_step;
-        t.push(current_t);
-    }
-    let last_step = duration - current_t;
-    scale = last_step.powf(power);
-    let xi = if (alpha - T::from(2).unwrap()).abs() < T::epsilon() {
-        T::from(2).unwrap().sqrt() * normal::standard_rand_with_rng::<T, _>(&mut rng)
-    } else if (alpha - T::one()).abs() < T::epsilon() {
-        sample_standard_alpha_one(alpha, beta, &mut rng)
-    } else {
-        sample_standard_alpha_with_constants(&constants, alpha, &mut rng)
-    };
-    current_x += xi * scale;
-    x.push(current_x);
-    t.push(duration);
-
-    Ok((t, x))
+    super::path(
+        &AsymmetricLevy::new(start_position, alpha, beta)?,
+        duration,
+        time_step,
+    )
 }
 
 /// Lévy process
@@ -216,7 +215,7 @@ impl<T: FloatExt> Levy<T> {
     /// let levy = Levy::new(0.0, 1.5).unwrap();
     /// ```
     pub fn new(start_position: T, alpha: T) -> XResult<Self> {
-        if alpha <= T::zero() || alpha > T::from(2.0).unwrap() {
+        if !alpha.is_finite() || alpha <= T::zero() || alpha > T::from(2.0).unwrap() {
             return Err(SimulationError::InvalidParameters(format!(
                 "The `alpha` must be in the range (0, 2], got {alpha:?}"
             ))
@@ -244,8 +243,34 @@ where
     Exp1: Distribution<T>,
     StandardNormal: Distribution<T>,
 {
+    fn process_kind(&self) -> ProcessKind {
+        ProcessKind::Levy
+    }
+
     fn start(&self) -> T {
         self.start_position
+    }
+
+    fn stepper(
+        &self,
+        duration: T,
+        time_step: T,
+        _domain: (T, T),
+    ) -> XResult<Option<Stepper<'_, T>>> {
+        let mut rng = rand::rng();
+        let power = T::one() / self.alpha;
+        let constants = StableConstants::new(self.alpha, T::zero());
+        grid_stepper(self.start(), duration, time_step, move |x, _, dt| {
+            let xi = if (self.alpha - T::from(2).unwrap()).abs() < T::epsilon() {
+                T::from(2).unwrap().sqrt() * normal::standard_rand_with_rng::<T, _>(&mut rng)
+            } else if self.alpha == T::one() {
+                sample_sym_standard_alpha_one(&mut rng)
+            } else {
+                sample_sym_standard_alpha_with_stable_constants(&constants, self.alpha, &mut rng)
+            };
+            Ok(x + xi * dt.powf(power))
+        })
+        .map(Some)
     }
 
     fn simulate(&self, duration: T, time_step: T) -> XResult<(Vec<T>, Vec<T>)> {
@@ -271,7 +296,7 @@ where
 {
     if (alpha - T::from(2).unwrap()).abs() < T::epsilon() {
         T::from(2).unwrap().sqrt() * normal::standard_rand_with_rng::<T, _>(rng)
-    } else if (alpha - T::one()).abs() < T::epsilon() {
+    } else if alpha == T::one() {
         sample_sym_standard_alpha_one(rng)
     } else {
         let inv_alpha = T::one() / alpha;
@@ -306,53 +331,20 @@ where
     Exp1: Distribution<T>,
     StandardNormal: Distribution<T>,
 {
-    check_duration_time_step(duration, time_step)?;
-
-    let num_steps = (duration / time_step).ceil().to_usize().unwrap();
-    let power = T::one() / alpha;
-    let mut scale = time_step.powf(power);
-
-    let mut t = Vec::with_capacity(num_steps + 1);
-    let mut x = Vec::with_capacity(num_steps + 1);
-    t.push(T::zero());
-    x.push(start_position);
-
-    let mut current_x = start_position;
-    let mut current_t = T::zero();
-    let mut rng = Xoshiro256PlusPlus::from_rng(&mut rand::rng());
-    let sym_constants = StableConstants::new(alpha, T::zero());
-    for _ in 0..num_steps - 1 {
-        let xi = if (alpha - T::from(2).unwrap()).abs() < T::epsilon() {
-            T::from(2).unwrap().sqrt() * normal::standard_rand_with_rng::<T, _>(&mut rng)
-        } else if (alpha - T::one()).abs() < T::epsilon() {
-            sample_sym_standard_alpha_one(&mut rng)
-        } else {
-            sample_sym_standard_alpha_with_stable_constants(&sym_constants, alpha, &mut rng)
-        };
-        current_x += xi * scale;
-        x.push(current_x);
-        current_t += time_step;
-        t.push(current_t);
-    }
-    let last_step = duration - current_t;
-    scale = last_step.powf(power);
-    let xi = if (alpha - T::from(2).unwrap()).abs() < T::epsilon() {
-        T::from(2).unwrap().sqrt() * normal::standard_rand_with_rng::<T, _>(&mut rng)
-    } else if (alpha - T::one()).abs() < T::epsilon() {
-        sample_sym_standard_alpha_one(&mut rng)
-    } else {
-        sample_sym_standard_alpha_with_stable_constants(&sym_constants, alpha, &mut rng)
-    };
-    current_x += xi * scale;
-    x.push(current_x);
-    t.push(duration);
-
-    Ok((t, x))
+    super::path(&Levy::new(start_position, alpha)?, duration, time_step)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn skew_unit_index_has_the_s1_logarithmic_shift() {
+        let beta = 0.7_f64;
+        let half = scaled_increment(0., 1., beta, 0.5);
+        assert!((2. * half + beta * std::f64::consts::FRAC_2_PI * 2_f64.ln()).abs() < 1e-14);
+        assert_eq!(scaled_increment(3., 1., 0., 0.5), 1.5);
+    }
 
     #[test]
     fn test_simulate_levy() {

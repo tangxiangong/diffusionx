@@ -25,14 +25,14 @@ fn stable(
     w: f32,
 ) -> f32 {
     let cos_v = cos(v);
-    if (alpha - 1.0).abs() < f32::EPSILON {
+    if alpha == 1.0 {
         let offset = FRAC_PI_2 + beta * v;
         let c1 = offset * (sin(v) / cos_v);
         let c2 = ln((FRAC_PI_2 * w * cos_v) / offset) * beta;
         return (c1 - c2) * FRAC_2_PI;
     }
     let angle = v + shift;
-    let c1 = alpha * sin(angle) / power(cos_v, inv_alpha);
+    let c1 = sin(alpha * angle) / power(cos_v, inv_alpha);
     let c2 = power(cos(v - alpha * angle) / w, exponent);
     scale * c1 * c2
 }
@@ -99,10 +99,13 @@ mod tests {
         let offset = FRAC_PI_2 + 0.5 * v;
         let expected =
             (offset * v.tan() - (FRAC_PI_2 * w * v.cos() / offset).ln() * 0.5) * FRAC_2_PI;
-        for alpha in [1.0, 1.0 - f32::EPSILON / 2.0] {
-            assert!((stable(alpha, 0.5, 0.0, 0.0, 0.0, 0.0, v, w) - expected).abs() < 1e-6);
-        }
-        for alpha in [1.0 - f32::EPSILON, 1.0 + f32::EPSILON, 1.0005] {
+        assert!((stable(1.0, 0.5, 0.0, 0.0, 0.0, 0.0, v, w) - expected).abs() < 1e-6);
+        for alpha in [
+            1.0 - f32::EPSILON / 2.0,
+            1.0 - f32::EPSILON,
+            1.0 + f32::EPSILON,
+            1.0005,
+        ] {
             let inv = 1.0 / alpha;
             let exponent = (1.0 - alpha) * inv;
             let tmp = 0.5 * (alpha * FRAC_PI_2).tan();
@@ -110,7 +113,7 @@ mod tests {
             let scale = (1.0 + tmp * tmp).powf(0.5 * inv);
             let angle = v + shift;
             let expected = scale
-                * (alpha * angle.sin() / v.cos().powf(inv))
+                * ((alpha * angle).sin() / v.cos().powf(inv))
                 * ((v - alpha * angle).cos() / w).powf(exponent);
             let actual = stable(alpha, 0.5, inv, exponent, shift, scale, v, w);
             assert!(
@@ -119,7 +122,7 @@ mod tests {
             );
         }
         let expected =
-            1.5 * v.sin() / v.cos().powf(2.0 / 3.0) * ((v - 1.5 * v).cos() / w).powf(-1.0 / 3.0);
+            (1.5 * v).sin() / v.cos().powf(2.0 / 3.0) * ((v - 1.5 * v).cos() / w).powf(-1.0 / 3.0);
         assert!((stable(1.5, 0.0, 2.0 / 3.0, -1.0 / 3.0, 0.0, 1.0, v, w) - expected).abs() < 1e-6);
     }
 }

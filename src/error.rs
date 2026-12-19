@@ -199,14 +199,14 @@ impl From<&XError> for XError {
 #[inline]
 /// Check the duration and time step
 pub(crate) fn check_duration_time_step<T: Float + Debug>(duration: T, time_step: T) -> XResult<()> {
-    if duration <= T::zero() {
+    if !duration.is_finite() || duration <= T::zero() {
         return Err(SimulationError::InvalidParameters(format!(
             "The `duration` must be positive, got {duration:?}"
         ))
         .into());
     }
 
-    if time_step <= T::zero() {
+    if !time_step.is_finite() || time_step <= T::zero() {
         return Err(SimulationError::InvalidParameters(format!(
             "The `time_step` must be positive, got `{time_step:?}`"
         ))

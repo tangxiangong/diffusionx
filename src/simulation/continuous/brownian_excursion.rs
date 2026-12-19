@@ -1,15 +1,10 @@
 //! Brownian excursion simulation
 
-use crate::{
-    FloatExt, SimulationError, XResult, check_duration_time_step,
-    random::PAR_THRESHOLD,
-    simulation::{continuous::BrownianBridge, prelude::*},
-    utils::minmax,
-};
+use crate::{FloatExt, XResult, simulation::prelude::*};
 use rand_distr::{Distribution, StandardNormal};
-use rayon::prelude::*;
 
-/// Brownian excursion
+/// A standard Brownian excursion on `[0, 1]`, observed up to the requested duration.
+/// The sampler uses the radius of a three-dimensional Brownian bridge.
 #[derive(Debug, Clone)]
 pub struct BrownianExcursion<T: FloatExt = f64> {
     _marker: std::marker::PhantomData<T>,
@@ -36,49 +31,31 @@ impl<T: FloatExt> BrownianExcursion<T> {
             _marker: std::marker::PhantomData,
         }
     }
-    /// Get the first passage time of the Brownian excursion simulation
-    ///
-    /// # Arguments
-    ///
-    /// * `domain` - The domain of the Brownian excursion simulation.
-    /// * `time_step` - The time step of the Brownian excursion simulation.
-    ///
-    /// # Example
-    ///
-    /// ```rust
-    /// use diffusionx::simulation::continuous::BrownianExcursion;
-    ///
-    /// let be = BrownianExcursion::new();
-    /// let fpt = be.fpt((-1.0, 1.0), 0.1).unwrap();
-    /// ```
-    pub fn fpt(&self, domain: (T, T), time_step: T) -> XResult<Option<T>>
-    where
-        StandardNormal: Distribution<T>,
-    {
-        let (a, b) = domain;
-        let (t, x) = self.simulate(T::one(), time_step)?;
-        if let Some(index) = x.iter().position(|&x| x <= a || x >= b) {
-            Ok(Some(t[index]))
-        } else {
-            Ok(None)
-        }
-    }
 }
 
 impl<T: FloatExt> ContinuousProcess<T> for BrownianExcursion<T>
 where
     StandardNormal: Distribution<T>,
 {
+    fn process_kind(&self) -> ProcessKind {
+        ProcessKind::ConditionedMarkov
+    }
+
     fn start(&self) -> T {
         T::zero()
+    }
+
+    fn stepper(&self, duration: T, step: T, _domain: (T, T)) -> XResult<Option<Stepper<'_, T>>> {
+        let endpoint = T::zero();
+        super::brownian_bridge::radial_bridge(duration, step, endpoint).map(Some)
     }
 
     fn simulate(&self, duration: T, time_step: T) -> XResult<(Vec<T>, Vec<T>)> {
         simulate_brownian_excursion(duration, time_step)
     }
 
-    fn displacement(&self, _: T, _: T) -> XResult<T> {
-        Ok(T::zero())
+    fn displacement(&self, duration: T, time_step: T) -> XResult<T> {
+        super::displacement(self, duration, time_step)
     }
 }
 
@@ -86,7 +63,7 @@ where
 ///
 /// # Arguments
 ///
-/// * `duration` - The duration of the trajectory.
+/// * `duration` - End of the observed prefix in (0, 1].
 /// * `time_step` - The time step of the simulation.
 ///
 /// # Example
@@ -105,61 +82,7 @@ pub fn simulate_brownian_excursion<T: FloatExt>(
 where
     StandardNormal: Distribution<T>,
 {
-    if duration > T::one() {
-        return Err(SimulationError::InvalidParameters(format!(
-            "The `duration` must be in (0.0, 1.0], got {duration:?}."
-        ))
-        .into());
-    }
-
-    check_duration_time_step(duration, time_step)?;
-
-    let bridge: BrownianBridge<T> = BrownianBridge::new();
-    let (bridge_t, bridge_traj) = bridge.simulate(T::one(), time_step)?;
-
-    // Find the minimum value and its index within [0, 1]
-    let (min_traj, _) = minmax(&bridge_traj); // Assuming minmax returns Result
-
-    let min_traj_index = bridge_traj
-        .iter()
-        .position(|&x| (x - min_traj).abs() < T::epsilon()) // Use tolerance for float comparison
-        .ok_or(SimulationError::Unknown)?;
-
-    let tau_m = bridge_t[min_traj_index];
-
-    let x = if bridge_t.len() < PAR_THRESHOLD {
-        bridge_t
-            .iter() // Parallelize the mapping
-            .map(|&t_i| {
-                // Correct modulo calculation for tt
-                let tt = (t_i + tau_m) % T::one();
-
-                // Find the index in the original bridge time corresponding to tt
-                // Use >= for better accuracy and handle potential errors
-                let index = bridge_t.iter().position(|&t| t >= tt).unwrap();
-
-                // Apply the transformation
-                bridge_traj[index] - min_traj
-            })
-            .collect()
-    } else {
-        bridge_t
-            .par_iter() // Parallelize the mapping
-            .map(|&t_i| {
-                // Correct modulo calculation for tt
-                let tt = (t_i + tau_m) % T::one();
-
-                // Find the index in the original bridge time corresponding to tt
-                // Use >= for better accuracy and handle potential errors
-                let index = bridge_t.iter().position(|&t| t >= tt).unwrap();
-
-                // Apply the transformation
-                bridge_traj[index] - min_traj
-            })
-            .collect()
-    }; // Collect results from parallel iterator
-
-    Ok((bridge_t, x))
+    super::path(&BrownianExcursion::new(), duration, time_step)
 }
 
 #[cfg(test)]
@@ -191,7 +114,7 @@ mod tests {
     fn test_fpt() {
         let be = BrownianExcursion::new();
         let time_step = 0.1;
-        let fpt = be.fpt((-1.0, 1.0), time_step).unwrap();
+        let fpt = be.fpt((-1.0, 1.0), 1.0, time_step).unwrap();
         println!("fpt: {fpt:?}");
     }
 

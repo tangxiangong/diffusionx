@@ -1,12 +1,7 @@
 //! Brownian bridge simulation
 
-use crate::{
-    FloatExt, SimulationError, XResult, check_duration_time_step,
-    random::PAR_THRESHOLD,
-    simulation::{continuous::Bm, prelude::*},
-};
+use crate::{FloatExt, SimulationError, XResult, check_duration_time_step, simulation::prelude::*};
 use rand_distr::{Distribution, StandardNormal};
-use rayon::prelude::*;
 
 /// Brownian bridge
 #[derive(Debug, Clone)]
@@ -41,17 +36,65 @@ impl<T: FloatExt> ContinuousProcess<T> for BrownianBridge<T>
 where
     StandardNormal: Distribution<T>,
 {
+    fn process_kind(&self) -> ProcessKind {
+        ProcessKind::ConditionedMarkov
+    }
+
     fn start(&self) -> T {
         T::zero()
+    }
+
+    fn stepper(
+        &self,
+        duration: T,
+        time_step: T,
+        _domain: (T, T),
+    ) -> XResult<Option<Stepper<'_, T>>> {
+        let mut rng = rand::rng();
+        grid_stepper(self.start(), duration, time_step, move |x, t, dt| {
+            let remaining = duration - t;
+            let ratio = (remaining - dt).max(T::zero()) / remaining;
+            Ok(x * ratio + (dt * ratio).sqrt() * StandardNormal.sample(&mut rng))
+        })
+        .map(Some)
     }
 
     fn simulate(&self, duration: T, time_step: T) -> XResult<(Vec<T>, Vec<T>)> {
         simulate_brownian_bridge(duration, time_step)
     }
 
-    fn displacement(&self, _: T, _: T) -> XResult<T> {
+    fn displacement(&self, duration: T, time_step: T) -> XResult<T> {
+        check_duration_time_step(duration, time_step)?;
         Ok(T::zero())
     }
+}
+
+// A unit excursion is a BES(3) bridge to zero. Conditional on its
+// Rayleigh endpoint, a unit meander is a BES(3) bridge to that endpoint.
+// Generate the radius of a three-dimensional Brownian bridge (Pitman, Lemma 15).
+pub(super) fn radial_bridge<'a, T: FloatExt + 'a>(
+    duration: T,
+    step: T,
+    endpoint: T,
+) -> XResult<Stepper<'a, T>>
+where
+    StandardNormal: Distribution<T>,
+{
+    if duration > T::one() {
+        return Err(
+            SimulationError::InvalidParameters("duration must not exceed one".into()).into(),
+        );
+    }
+    let mut rng = rand::rng();
+    let mut coords = [T::zero(); 3];
+    grid_stepper(T::zero(), duration, step, move |_, t, dt| {
+        let ratio = ((T::one() - t - dt) / (T::one() - t)).max(T::zero());
+        let scale = (dt * ratio).sqrt();
+        for (x, end) in coords.iter_mut().zip([endpoint, T::zero(), T::zero()]) {
+            *x = *x * ratio + end * (T::one() - ratio) + scale * StandardNormal.sample(&mut rng);
+        }
+        Ok(coords[0].hypot(coords[1]).hypot(coords[2]))
+    })
 }
 
 /// Simulate Brownian bridge
@@ -74,26 +117,7 @@ pub fn simulate_brownian_bridge<T: FloatExt>(duration: T, time_step: T) -> XResu
 where
     StandardNormal: Distribution<T>,
 {
-    check_duration_time_step(duration, time_step)?;
-
-    let bm = Bm::default();
-    let (t, traj) = bm.simulate(duration, time_step)?;
-    let end_position = match traj.last() {
-        Some(x) => *x,
-        None => return Err(SimulationError::Unknown.into()),
-    };
-    let x = if t.len() < PAR_THRESHOLD {
-        traj.into_iter()
-            .zip(t.iter())
-            .map(|(traj_i, &t_i)| traj_i - end_position * t_i / duration)
-            .collect()
-    } else {
-        traj.into_par_iter()
-            .zip(t.par_iter())
-            .map(|(traj_i, &t_i)| traj_i - end_position * t_i / duration)
-            .collect()
-    };
-    Ok((t, x))
+    super::path(&BrownianBridge::new(), duration, time_step)
 }
 
 #[cfg(test)]

@@ -15,8 +15,8 @@ using namespace metal;
  * @brief Sample from symmetric standard stable distribution when α = 1 (Cauchy)
  */
 inline float sample_symmetric_standard_alpha_one(thread PhiloxState& state) {
-    float v = philox_uniform(state) * M_PI_F - M_PI_2_F;
-    float w = -log(philox_uniform(state));
+    float v = clamp(philox_uniform(state), 0x1p-24f, 0x1.fffffep-1f) * M_PI_F - M_PI_2_F;
+    float w = -log(min(philox_uniform(state), 0x1.fffffep-1f));
     float c = M_PI_2_F * tan(v);
     return c * M_2_PI_F;
 }
@@ -27,10 +27,10 @@ inline float sample_symmetric_standard_alpha_one(thread PhiloxState& state) {
 inline float sample_symmetric_standard_alpha_with_constants(
     float alpha, float inv_alpha, float one_minus_alpha_div_alpha,
     thread PhiloxState& state) {
-    float v = philox_uniform(state) * M_PI_F - M_PI_2_F;
-    float w = -log(philox_uniform(state));
+    float v = clamp(philox_uniform(state), 0x1p-24f, 0x1.fffffep-1f) * M_PI_F - M_PI_2_F;
+    float w = -log(min(philox_uniform(state), 0x1.fffffep-1f));
     float cos_v = cos(v);
-    float c1 = alpha * sin(v) / pow(cos_v, inv_alpha);
+    float c1 = sin(alpha * v) / pow(cos_v, inv_alpha);
     float c2 = pow(cos(v - alpha * v) / w, one_minus_alpha_div_alpha);
     return c1 * c2;
 }
@@ -115,7 +115,7 @@ inline void simulate(device float* t, device float* x, float alpha,
                           float start_position, float duration, float time_step,
                           ulong seed, uint idx, float inv_alpha,
                           float one_minus_alpha_div_alpha) {
-    if (abs(alpha - 1.0f) < 1e-6f) {
+    if (alpha == 1.0f) {
         simulate_alpha_one(t, x, start_position, duration, time_step, seed, idx);
     } else {
         simulate_alpha(t, x, alpha, start_position, duration, time_step, seed, idx,
@@ -182,7 +182,7 @@ inline float end_alpha(float alpha, float start_position,
 inline float end(float alpha, float start_position, float duration,
                       float time_step, ulong seed, uint idx,
                       float inv_alpha, float one_minus_alpha_div_alpha) {
-    if (abs(alpha - 1.0f) < 1e-6f) {
+    if (alpha == 1.0f) {
         return end_alpha_one(start_position, duration, time_step, seed, idx);
     } else {
         return end_alpha(alpha, start_position, duration, time_step, seed, idx,

@@ -1,24 +1,38 @@
 //! Subordinator simulation
 
 use crate::{
-    FloatExt, SimulationError, XResult, check_duration_time_step,
-    random::{
-        STABLE_PAR_THRESHOLD,
-        stable::{self, sample_standard_alpha},
-    },
+    FloatExt, SimulationError, XResult, check_duration_time_step, random::stable,
     simulation::prelude::*,
 };
-use num_traits::FloatConst;
 use rand::prelude::*;
 use rand_distr::{Exp1, uniform::SampleUniform};
-use rand_xoshiro::Xoshiro256PlusPlus;
-use rayon::prelude::*;
+
+fn clock_steps<'a, T: FloatExt + SampleUniform + 'a>(
+    alpha: T,
+    duration: T,
+    step: T,
+) -> XResult<Stepper<'a, T>>
+where
+    Exp1: Distribution<T>,
+{
+    let mut rng = rand::rng();
+    let law = stable::StandardSkewStable::new(alpha)?;
+    grid_stepper(T::zero(), duration, step, move |level, _, dt| {
+        let jump = law.increment(dt, &mut rng)?;
+        let next = level + jump;
+        if !next.is_finite() {
+            return Err(SimulationError::InvalidParameters("subordinator overflow".into()).into());
+        }
+        Ok(next)
+    })
+}
 
 /// alpha-stable subordinator
 ///
 /// # Mathematical Formulation
 ///
-/// A subordinator is a Lévy process that is non-negative and has a non-decreasing sample path.
+/// Positive S1 stable increments with unit scale at time 1 and skewness 1.
+/// The Laplace transform is `exp(-t * s^alpha / cos(pi * alpha / 2))`.
 #[derive(Debug, Clone)]
 pub struct Subordinator<T: FloatExt = f64> {
     /// The stability index of the subordinator, whose value must be in the range (0, 1).
@@ -40,9 +54,9 @@ impl<T: FloatExt> Subordinator<T> {
     /// let subordinator = Subordinator::new(0.5).unwrap();
     /// ```
     pub fn new(alpha: T) -> XResult<Self> {
-        if alpha <= T::zero() || alpha > T::one() {
+        if !alpha.is_finite() || alpha <= T::zero() || alpha >= T::one() {
             return Err(SimulationError::InvalidParameters(format!(
-                "The `alpha` must be in the range (0, 1], got {alpha:?}."
+                "The `alpha` must be in the range (0, 1), got {alpha:?}."
             ))
             .into());
         }
@@ -55,12 +69,25 @@ impl<T: FloatExt> Subordinator<T> {
     }
 }
 
-impl<T: FloatExt + FloatConst + SampleUniform> ContinuousProcess<T> for Subordinator<T>
+impl<T: FloatExt + SampleUniform> ContinuousProcess<T> for Subordinator<T>
 where
     Exp1: Distribution<T>,
 {
+    fn process_kind(&self) -> ProcessKind {
+        ProcessKind::Levy
+    }
+
     fn start(&self) -> T {
         T::zero()
+    }
+
+    fn stepper(
+        &self,
+        duration: T,
+        time_step: T,
+        _domain: (T, T),
+    ) -> XResult<Option<Stepper<'_, T>>> {
+        clock_steps(self.alpha, duration, time_step).map(Some)
     }
 
     fn simulate(&self, duration: T, time_step: T) -> XResult<(Vec<T>, Vec<T>)> {
@@ -69,34 +96,7 @@ where
 
     fn displacement(&self, duration: T, time_step: T) -> XResult<T> {
         check_duration_time_step(duration, time_step)?;
-
-        let num_steps = (duration / time_step).ceil().to_usize().unwrap();
-        let power = T::one() / self.alpha;
-        let mut scale = time_step.powf(power);
-        let generator = sample_standard_alpha;
-        let mut delta_x = if num_steps < STABLE_PAR_THRESHOLD {
-            let mut rng = Xoshiro256PlusPlus::from_rng(&mut rand::rng());
-            (0..num_steps - 1)
-                .map(|_| scale * generator(self.alpha, T::one(), &mut rng))
-                .sum()
-        } else {
-            (0..num_steps - 1)
-                .into_par_iter()
-                .map_init(
-                    || Xoshiro256PlusPlus::from_rng(&mut rand::rng()),
-                    |r, _| scale * generator(self.alpha, T::one(), r),
-                )
-                .sum()
-        };
-
-        let last_step = duration - T::from(num_steps - 1).unwrap() * time_step;
-        scale = last_step.powf(power);
-        delta_x += generator(
-            self.alpha,
-            T::one(),
-            &mut Xoshiro256PlusPlus::from_rng(&mut rand::rng()),
-        ) * scale;
-        Ok(delta_x)
+        stable::StandardSkewStable::new(self.alpha)?.increment(duration, &mut rand::rng())
     }
 }
 
@@ -104,7 +104,7 @@ where
 ///
 /// # Arguments
 ///
-/// * `alpha` - The stability index
+/// * `alpha` - The stability index in the open interval (0, 1).
 /// * `duration` - The duration
 /// * `time_step` - The time step
 ///
@@ -115,7 +115,7 @@ where
 ///
 /// let (t, x) = simulate_subordinator(0.5, 1.0, 0.1).unwrap();
 /// ```
-pub fn simulate_subordinator<T: FloatExt + FloatConst + SampleUniform>(
+pub fn simulate_subordinator<T: FloatExt + SampleUniform>(
     alpha: T,
     duration: T,
     time_step: T,
@@ -123,38 +123,11 @@ pub fn simulate_subordinator<T: FloatExt + FloatConst + SampleUniform>(
 where
     Exp1: Distribution<T>,
 {
-    check_duration_time_step(duration, time_step)?;
-
-    let num_steps = (duration / time_step).ceil().to_usize().unwrap();
-    let power = T::one() / alpha;
-    let mut scale = time_step.powf(power);
-    let noise = stable::skew_rands(alpha, num_steps - 1)?;
-
-    let mut t = Vec::with_capacity(num_steps + 1);
-    let mut x = Vec::with_capacity(num_steps + 1);
-
-    t.push(T::zero());
-    x.push(T::zero());
-
-    let mut current_x = T::zero();
-    let mut current_t = T::zero();
-    for xi in noise {
-        current_x += xi * scale;
-        x.push(current_x);
-        current_t += time_step;
-        t.push(current_t);
-    }
-    let last_step = duration - current_t;
-    let xi = stable::skew_rand(alpha)?;
-    scale = last_step.powf(power);
-    current_x += xi * scale;
-    x.push(current_x);
-    t.push(duration);
-
-    Ok((t, x))
+    clock_steps(alpha, duration, time_step)?.collect()
 }
 
-/// Inverse alpha-stable subordinator
+/// Inverse of the unit-scale S1 subordinator with `0 < alpha < 1`.
+/// Invert one forward path using linear interpolation on the operational grid.
 #[derive(Debug, Clone)]
 pub struct InvSubordinator<T: FloatExt = f64> {
     /// The stability index
@@ -166,7 +139,7 @@ impl<T: FloatExt> InvSubordinator<T> {
     ///
     /// # Arguments
     ///
-    /// * `alpha` - The stability index
+    /// * `alpha` - The stability index in the open interval (0, 1).
     ///
     /// # Example
     ///
@@ -176,9 +149,9 @@ impl<T: FloatExt> InvSubordinator<T> {
     /// let inv_subordinator = InvSubordinator::new(0.5).unwrap();
     /// ```
     pub fn new(alpha: T) -> XResult<Self> {
-        if alpha <= T::zero() || alpha > T::one() {
+        if !alpha.is_finite() || alpha <= T::zero() || alpha >= T::one() {
             return Err(SimulationError::InvalidParameters(format!(
-                "The `alpha` must be in the range (0, 1], got {alpha:?}"
+                "The `alpha` must be in the range (0, 1), got {alpha:?}"
             ))
             .into());
         }
@@ -191,12 +164,31 @@ impl<T: FloatExt> InvSubordinator<T> {
     }
 }
 
-impl<T: FloatExt + FloatConst + SampleUniform> ContinuousProcess<T> for InvSubordinator<T>
+impl<T: FloatExt + SampleUniform> ContinuousProcess<T> for InvSubordinator<T>
 where
     Exp1: Distribution<T>,
 {
+    fn process_kind(&self) -> ProcessKind {
+        ProcessKind::AugmentedMarkov
+    }
+
     fn start(&self) -> T {
         T::zero()
+    }
+
+    fn stepper(
+        &self,
+        duration: T,
+        time_step: T,
+        domain: (T, T),
+    ) -> XResult<Option<Stepper<'_, T>>> {
+        check_duration_time_step(duration, time_step)?;
+        if domain.1 <= T::zero() {
+            return Ok(Some(Box::new(std::iter::once(Ok((T::zero(), T::zero()))))));
+        }
+        let limit = domain.1.min(T::max_value());
+        let forward = clock_steps(self.alpha, limit, time_step.min(limit))?;
+        inverse_steps(forward, duration, time_step, domain.1).map(Some)
     }
 
     fn simulate(&self, duration: T, time_step: T) -> XResult<(Vec<T>, Vec<T>)> {
@@ -204,43 +196,7 @@ where
     }
 
     fn displacement(&self, duration: T, time_step: T) -> XResult<T> {
-        let mut mut_duration = duration;
-        let two = T::from(2).unwrap();
-        let (t, s) = loop {
-            let (t, s) = simulate_subordinator(self.alpha, mut_duration, time_step)?;
-            let last = match s.last() {
-                Some(x) => *x,
-                None => return Err(SimulationError::Unknown.into()),
-            };
-            if last >= duration {
-                break (t, s);
-            }
-            mut_duration *= two;
-        };
-
-        let num_inv_steps = (duration / time_step).ceil().to_usize().unwrap();
-
-        let mut inv_times = Vec::with_capacity(num_inv_steps + 1);
-
-        for i in 0..=num_inv_steps - 1 {
-            inv_times.push(T::from(i).unwrap() * time_step);
-        }
-        inv_times.push(duration);
-
-        let target_time = duration;
-
-        let pos = match s.binary_search_by(|&x| x.partial_cmp(&target_time).unwrap()) {
-            Ok(idx) => idx,
-            Err(idx) => {
-                if idx >= s.len() {
-                    s.len() - 1
-                } else {
-                    idx
-                }
-            }
-        };
-
-        Ok(t[pos])
+        super::displacement(self, duration, time_step)
     }
 }
 
@@ -248,7 +204,7 @@ where
 ///
 /// # Arguments
 ///
-/// * `alpha` - The stability index
+/// * `alpha` - The stability index in the open interval (0, 1).
 /// * `duration` - The duration
 /// * `time_step` - The time step
 ///
@@ -267,48 +223,7 @@ pub fn simulate_invsubordinator<T: FloatExt + SampleUniform>(
 where
     Exp1: Distribution<T>,
 {
-    check_duration_time_step(duration, time_step)?;
-
-    let mut mut_duration = duration;
-    let two = T::from(2).unwrap();
-    let (t, s) = loop {
-        let (t, s) = simulate_subordinator(alpha, mut_duration, time_step)?;
-        let last = match s.last() {
-            Some(x) => *x,
-            None => return Err(SimulationError::Unknown.into()),
-        };
-        if last >= duration {
-            break (t, s);
-        }
-        mut_duration *= two;
-    };
-
-    let num_inv_steps = (duration / time_step).ceil().to_usize().unwrap();
-
-    let mut inv_times = Vec::with_capacity(num_inv_steps + 1);
-    let mut inv_path = Vec::with_capacity(num_inv_steps + 1);
-
-    for i in 0..=num_inv_steps - 1 {
-        inv_times.push(T::from(i).unwrap() * time_step);
-    }
-    inv_times.push(duration);
-
-    for &target_time in &inv_times {
-        let pos = match s.binary_search_by(|&x| x.partial_cmp(&target_time).unwrap()) {
-            Ok(idx) => idx,
-            Err(idx) => {
-                if idx >= s.len() {
-                    s.len() - 1
-                } else {
-                    idx
-                }
-            }
-        };
-
-        inv_path.push(t[pos]);
-    }
-
-    Ok((inv_times, inv_path))
+    super::path(&InvSubordinator::new(alpha)?, duration, time_step)
 }
 
 #[cfg(test)]

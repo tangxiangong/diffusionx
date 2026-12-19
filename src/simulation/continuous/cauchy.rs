@@ -64,8 +64,26 @@ where
     Exp1: Distribution<T>,
     StandardNormal: Distribution<T>,
 {
+    fn process_kind(&self) -> ProcessKind {
+        ProcessKind::Levy
+    }
+
     fn start(&self) -> T {
         self.start_position
+    }
+
+    fn stepper(
+        &self,
+        duration: T,
+        time_step: T,
+        _domain: (T, T),
+    ) -> XResult<Option<Stepper<'_, T>>> {
+        let mut rng = rand::rng();
+        grid_stepper(self.start(), duration, time_step, move |x, _, dt| {
+            let z = crate::random::stable::sample_standard_alpha_one(T::one(), self.beta, &mut rng);
+            Ok(x + super::levy::scaled_increment(z, T::one(), self.beta, dt))
+        })
+        .map(Some)
     }
 
     fn simulate(&self, duration: T, time_step: T) -> XResult<(Vec<T>, Vec<T>)> {
@@ -128,8 +146,25 @@ where
     Exp1: Distribution<T>,
     StandardNormal: Distribution<T>,
 {
+    fn process_kind(&self) -> ProcessKind {
+        ProcessKind::Levy
+    }
+
     fn start(&self) -> T {
         self.start_position
+    }
+
+    fn stepper(
+        &self,
+        duration: T,
+        time_step: T,
+        _domain: (T, T),
+    ) -> XResult<Option<Stepper<'_, T>>> {
+        let mut rng = rand::rng();
+        grid_stepper(self.start(), duration, time_step, move |x, _, dt| {
+            Ok(x + crate::random::stable::sample_sym_standard_alpha_one::<T, _>(&mut rng) * dt)
+        })
+        .map(Some)
     }
 
     fn simulate(&self, duration: T, time_step: T) -> XResult<(Vec<T>, Vec<T>)> {

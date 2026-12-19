@@ -6,7 +6,6 @@ use crate::{
 };
 use rand::prelude::*;
 use rand_distr::StandardNormal;
-use rand_xoshiro::Xoshiro256PlusPlus;
 
 /// Brownian motion with diffusion coefficient `D`.
 ///
@@ -40,7 +39,7 @@ impl<T: FloatExt> Bm<T> {
     /// * `start_position` - The starting position.
     /// * `diffusion_coefficient` - The diffusion coefficient.
     pub fn new(start_position: T, diffusion_coefficient: T) -> XResult<Self> {
-        if diffusion_coefficient <= T::zero() {
+        if !diffusion_coefficient.is_finite() || diffusion_coefficient <= T::zero() {
             return Err(SimulationError::InvalidParameters(format!(
                 "The diffusion coefficient must be positive, got {diffusion_coefficient:?}"
             ))
@@ -67,8 +66,28 @@ impl<T: FloatExt> ContinuousProcess<T> for Bm<T>
 where
     StandardNormal: Distribution<T>,
 {
+    fn process_kind(&self) -> ProcessKind {
+        ProcessKind::Levy
+    }
+
     fn start(&self) -> T {
         self.start_position
+    }
+
+    fn stepper(
+        &self,
+        duration: T,
+        time_step: T,
+        _domain: (T, T),
+    ) -> XResult<Option<Stepper<'_, T>>> {
+        let mut rng = rand::rng();
+        grid_stepper(self.start(), duration, time_step, move |x, _, dt| {
+            Ok(
+                x + (T::from(2).unwrap() * self.diffusion_coefficient * dt).sqrt()
+                    * normal::standard_rand_with_rng::<T, _>(&mut rng),
+            )
+        })
+        .map(Some)
     }
 
     fn simulate(&self, duration: T, time_step: T) -> XResult<(Vec<T>, Vec<T>)> {
@@ -121,36 +140,11 @@ pub fn simulate_bm<T: FloatExt>(
 where
     StandardNormal: Distribution<T>,
 {
-    check_duration_time_step(duration, time_step)?;
-    let two = T::from(2).unwrap();
-
-    let num_steps = (duration / time_step).ceil().to_usize().unwrap();
-
-    let mut t = Vec::with_capacity(num_steps + 1);
-    t.push(T::zero());
-
-    let mut x = Vec::with_capacity(num_steps + 1);
-    x.push(start_position);
-
-    let mut current_x = start_position;
-    let mut current_t = T::zero();
-    let step_scale = (two * diffusion_coefficient * time_step).sqrt();
-    let mut rng = Xoshiro256PlusPlus::from_rng(&mut rand::rng());
-    for _ in 0..num_steps - 1 {
-        current_t += time_step;
-        t.push(current_t);
-        current_x += step_scale * normal::standard_rand_with_rng::<T, _>(&mut rng);
-        x.push(current_x);
-    }
-
-    let last_step = duration - current_t;
-    let sigma = (two * diffusion_coefficient * last_step).sqrt();
-    let xi = sigma * normal::standard_rand_with_rng::<T, _>(&mut rng);
-    current_x += xi;
-    x.push(current_x);
-    t.push(duration);
-
-    Ok((t, x))
+    super::path(
+        &Bm::new(start_position, diffusion_coefficient)?,
+        duration,
+        time_step,
+    )
 }
 
 #[cfg(test)]

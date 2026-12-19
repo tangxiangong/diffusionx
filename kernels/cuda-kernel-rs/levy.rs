@@ -39,7 +39,7 @@ fn levy(
         let xi = if alpha == 1.0 {
             FRAC_PI_2 * (sin(v) / cos(v)) * FRAC_2_PI
         } else {
-            let c1 = alpha * sin(v) / power(cos(v), inv_alpha);
+            let c1 = sin(alpha * v) / power(cos(v), inv_alpha);
             let c2 = power(cos(v - alpha * v) / w, exponent);
             c1 * c2
         };
@@ -82,7 +82,7 @@ mod tests {
         assert!((levy(1.0, 2.0, 0.375, 0.25, 1.0, 0.0, 13, 3) - expected).abs() < 1e-5);
         let (v, w) = crate::philox::angle_and_weight(13, 3, 0);
         let increment =
-            1.5 * v.sin() / v.cos().powf(2.0 / 3.0) * ((v - 1.5 * v).cos() / w).powf(-1.0 / 3.0);
+            (1.5 * v).sin() / v.cos().powf(2.0 / 3.0) * ((v - 1.5 * v).cos() / w).powf(-1.0 / 3.0);
         let expected = 2.0 + 0.25_f32.powf(2.0 / 3.0) * increment;
         assert!((levy(1.5, 2.0, 0.25, 0.25, 2.0 / 3.0, -1.0 / 3.0, 13, 3) - expected).abs() < 1e-5);
     }

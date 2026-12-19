@@ -14,8 +14,8 @@
 QUALIFIERS float
 sample_symmetric_standard_alpha_one(curandStatePhilox4_32_10_t *state)
 {
-    float v = curand_uniform(state) * CUDART_PI_F - CUDART_PIO2_F;
-    float w = -logf(curand_uniform(state));
+    float v = fminf(fmaxf(curand_uniform(state), 5.96046448e-8f), 0.9999999403953552f) * CUDART_PI_F - CUDART_PIO2_F;
+    float w = -logf(fminf(curand_uniform(state), 0.9999999403953552f));
     float c = CUDART_PIO2_F * tanf(v);
     return c * CUDART_2_OVER_PI_F;
 }
@@ -24,10 +24,10 @@ QUALIFIERS float sample_symmetric_standard_alpha_with_constants(
     float alpha, float inv_alpha, float one_minus_alpha_div_alpha,
     curandStatePhilox4_32_10_t *state)
 {
-    float v = curand_uniform(state) * CUDART_PI_F - CUDART_PIO2_F;
-    float w = -logf(curand_uniform(state));
+    float v = fminf(fmaxf(curand_uniform(state), 5.96046448e-8f), 0.9999999403953552f) * CUDART_PI_F - CUDART_PIO2_F;
+    float w = -logf(fminf(curand_uniform(state), 0.9999999403953552f));
     float cos_v = cosf(v);
-    float c1 = alpha * sinf(v) / powf(cos_v, inv_alpha);
+    float c1 = sinf(alpha * v) / powf(cos_v, inv_alpha);
     float c2 = powf(cosf(v - alpha * v) / w, one_minus_alpha_div_alpha);
     return c1 * c2;
 }
