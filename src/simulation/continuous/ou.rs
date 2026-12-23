@@ -132,8 +132,9 @@ where
     }
 }
 
+/// Returns the decay factor and noise standard deviation over one interval.
 #[inline]
-fn ou_step_params<T: FloatExt>(theta: T, sigma: T, dt: T) -> (T, T) {
+pub(crate) fn ou_step_params<T: FloatExt>(theta: T, sigma: T, dt: T) -> (T, T) {
     let exponent = -theta * dt;
     if exponent == T::zero() {
         return (T::one(), sigma.abs() * dt.sqrt());

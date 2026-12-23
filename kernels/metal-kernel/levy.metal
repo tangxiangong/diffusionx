@@ -123,71 +123,15 @@ inline void simulate(device float* t, device float* x, float alpha,
     }
 }
 
-/**
- * @brief Simulates the end position of α stable Levy process when α = 1
- */
-inline float end_alpha_one(float start_position, float duration,
-                                float time_step, ulong seed, uint idx) {
-    float current_x = start_position;
-    float xi;
-    float sigma = time_step;
-    uint num_steps = uint(ceil(duration / time_step));
-
+// The symmetric stable displacement scales with the full duration to the power 1/alpha.
+inline float end(float alpha, float start_position, float duration, ulong seed, uint idx,
+                 float inv_alpha, float one_minus_alpha_div_alpha) {
     PhiloxState state = philox_init(seed, idx);
-
-    for (uint i = 0; i < num_steps - 1; ++i) {
-        xi = sample_symmetric_standard_alpha_one(state);
-        current_x += xi * sigma;
-    }
-
-    float last_step = duration - float(num_steps - 1) * time_step;
-    xi = sample_symmetric_standard_alpha_one(state);
-    current_x += xi * last_step;
-
-    return current_x;
-}
-
-/**
- * @brief Simulates the end position of α stable Levy process when α ≠ 1
- */
-inline float end_alpha(float alpha, float start_position,
-                            float duration, float time_step,
-                            ulong seed, uint idx,
-                            float inv_alpha, float one_minus_alpha_div_alpha) {
-    float current_x = start_position;
-    float xi;
-    float sigma = pow(time_step, inv_alpha);
-    uint num_steps = uint(ceil(duration / time_step));
-
-    PhiloxState state = philox_init(seed, idx);
-
-    for (uint i = 0; i < num_steps - 1; ++i) {
-        xi = sample_symmetric_standard_alpha_with_constants(
+    float sample = alpha == 1.0f
+        ? sample_symmetric_standard_alpha_one(state)
+        : sample_symmetric_standard_alpha_with_constants(
             alpha, inv_alpha, one_minus_alpha_div_alpha, state);
-        current_x += xi * sigma;
-    }
-
-    float last_step = duration - float(num_steps - 1) * time_step;
-    xi = sample_symmetric_standard_alpha_with_constants(
-        alpha, inv_alpha, one_minus_alpha_div_alpha, state);
-    sigma = pow(last_step, inv_alpha);
-    current_x += xi * sigma;
-
-    return current_x;
-}
-
-/**
- * @brief Simulates the end position of α stable Levy process
- */
-inline float end(float alpha, float start_position, float duration,
-                      float time_step, ulong seed, uint idx,
-                      float inv_alpha, float one_minus_alpha_div_alpha) {
-    if (alpha == 1.0f) {
-        return end_alpha_one(start_position, duration, time_step, seed, idx);
-    } else {
-        return end_alpha(alpha, start_position, duration, time_step, seed, idx,
-                              inv_alpha, one_minus_alpha_div_alpha);
-    }
+    return start_position + pow(duration, inv_alpha) * sample;
 }
 
 /**
@@ -197,11 +141,10 @@ kernel void mean(device atomic_float* out [[buffer(0)]],
                       constant float& alpha [[buffer(1)]],
                       constant float& start_position [[buffer(2)]],
                       constant float& duration [[buffer(3)]],
-                      constant float& time_step [[buffer(4)]],
-                      constant float& inv_alpha [[buffer(5)]],
-                      constant float& one_minus_alpha_div_alpha [[buffer(6)]],
-                      constant uint& particles [[buffer(7)]],
-                      constant ulong& seed [[buffer(8)]],
+                      constant float& inv_alpha [[buffer(4)]],
+                      constant float& one_minus_alpha_div_alpha [[buffer(5)]],
+                      constant uint& particles [[buffer(6)]],
+                      constant ulong& seed [[buffer(7)]],
                       uint tid [[thread_position_in_threadgroup]],
                       uint tg_size [[threads_per_threadgroup]],
                       uint idx [[thread_position_in_grid]],
@@ -210,7 +153,7 @@ kernel void mean(device atomic_float* out [[buffer(0)]],
     float val = 0.0f;
 
     if (idx < particles) {
-        val = end(alpha, start_position, duration, time_step, seed, idx,
+        val = end(alpha, start_position, duration, seed, idx,
                        inv_alpha, one_minus_alpha_div_alpha);
     }
 
@@ -229,11 +172,10 @@ kernel void raw_moment(device atomic_float* out [[buffer(0)]],
                             constant float& start_position [[buffer(2)]],
                             constant int& order [[buffer(3)]],
                             constant float& duration [[buffer(4)]],
-                            constant float& time_step [[buffer(5)]],
-                            constant float& inv_alpha [[buffer(6)]],
-                            constant float& one_minus_alpha_div_alpha [[buffer(7)]],
-                            constant uint& particles [[buffer(8)]],
-                            constant ulong& seed [[buffer(9)]],
+                            constant float& inv_alpha [[buffer(5)]],
+                            constant float& one_minus_alpha_div_alpha [[buffer(6)]],
+                            constant uint& particles [[buffer(7)]],
+                            constant ulong& seed [[buffer(8)]],
                             uint tid [[thread_position_in_threadgroup]],
                             uint tg_size [[threads_per_threadgroup]],
                             uint idx [[thread_position_in_grid]],
@@ -242,7 +184,7 @@ kernel void raw_moment(device atomic_float* out [[buffer(0)]],
     float val = 0.0f;
 
     if (idx < particles) {
-        float end_position = end(alpha, start_position, duration, time_step, seed, idx,
+        float end_position = end(alpha, start_position, duration, seed, idx,
                                       inv_alpha, one_minus_alpha_div_alpha);
         val = powi(end_position, order);
     }
@@ -262,11 +204,10 @@ kernel void frac_raw_moment(device atomic_float* out [[buffer(0)]],
                                  constant float& start_position [[buffer(2)]],
                                  constant float& order [[buffer(3)]],
                                  constant float& duration [[buffer(4)]],
-                                 constant float& time_step [[buffer(5)]],
-                                 constant float& inv_alpha [[buffer(6)]],
-                                 constant float& one_minus_alpha_div_alpha [[buffer(7)]],
-                                 constant uint& particles [[buffer(8)]],
-                                 constant ulong& seed [[buffer(9)]],
+                                 constant float& inv_alpha [[buffer(5)]],
+                                 constant float& one_minus_alpha_div_alpha [[buffer(6)]],
+                                 constant uint& particles [[buffer(7)]],
+                                 constant ulong& seed [[buffer(8)]],
                                  uint tid [[thread_position_in_threadgroup]],
                                  uint tg_size [[threads_per_threadgroup]],
                                  uint idx [[thread_position_in_grid]],
@@ -275,7 +216,7 @@ kernel void frac_raw_moment(device atomic_float* out [[buffer(0)]],
     float val = 0.0f;
 
     if (idx < particles) {
-        float end_position = end(alpha, start_position, duration, time_step, seed, idx,
+        float end_position = end(alpha, start_position, duration, seed, idx,
                                       inv_alpha, one_minus_alpha_div_alpha);
         val = pow(abs(end_position), order);
     }
@@ -296,11 +237,10 @@ kernel void frac_central_moment(device atomic_float* out [[buffer(0)]],
                                      constant float& start_position [[buffer(3)]],
                                      constant float& order [[buffer(4)]],
                                      constant float& duration [[buffer(5)]],
-                                     constant float& time_step [[buffer(6)]],
-                                     constant float& inv_alpha [[buffer(7)]],
-                                     constant float& one_minus_alpha_div_alpha [[buffer(8)]],
-                                     constant uint& particles [[buffer(9)]],
-                                     constant ulong& seed [[buffer(10)]],
+                                     constant float& inv_alpha [[buffer(6)]],
+                                     constant float& one_minus_alpha_div_alpha [[buffer(7)]],
+                                     constant uint& particles [[buffer(8)]],
+                                     constant ulong& seed [[buffer(9)]],
                                      uint tid [[thread_position_in_threadgroup]],
                                      uint tg_size [[threads_per_threadgroup]],
                                      uint idx [[thread_position_in_grid]],
@@ -309,7 +249,7 @@ kernel void frac_central_moment(device atomic_float* out [[buffer(0)]],
     float val = 0.0f;
 
     if (idx < particles) {
-        float end_position = end(alpha, start_position, duration, time_step, seed, idx,
+        float end_position = end(alpha, start_position, duration, seed, idx,
                                       inv_alpha, one_minus_alpha_div_alpha);
         val = pow(abs(end_position - mean), order);
     }

@@ -25,10 +25,9 @@ pub(super) fn philox(seed: u64, particle: u64, block: u64) -> (u32, u32, u32, u3
     (a, b, c, d)
 }
 
-// Each stable draw consumes two consecutive words of the Philox stream.
-pub(super) fn angle_and_weight(seed: u64, particle: u64, step: u64) -> (f32, f32) {
-    let (a, b, c, d) = philox(seed, particle, step / 2);
-    let (u, w) = if step & 1 == 0 { (a, b) } else { (c, d) };
+// The stable sample uses two words from the first block of each particle's stream.
+pub(super) fn angle_and_weight(seed: u64, particle: u64) -> (f32, f32) {
+    let (u, w, _, _) = philox(seed, particle, 0);
     // Avoid rounded endpoints in the logarithm and fractional powers.
     let half_ulp = 0.5 * f32::EPSILON;
     let angle = uniform(u).clamp(half_ulp, 1.0 - half_ulp) * PI - FRAC_PI_2;

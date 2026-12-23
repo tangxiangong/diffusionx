@@ -83,7 +83,10 @@ fn build_cuda() {
     println!("cargo:rerun-if-changed=build.rs");
     let out_dir = PathBuf::from(env::var_os("OUT_DIR").expect("Missing OUT_DIR"));
     #[cfg(feature = "cuda")]
-    println!("cargo:rerun-if-changed=kernels/cuda-kernel/utils.cu");
+    {
+        println!("cargo:rerun-if-changed=kernels/cuda-kernel/utils.cu");
+        println!("cargo:rerun-if-changed=kernels/cuda-kernel/gaussian_moments.cu");
+    }
     #[cfg(feature = "cuda-oxide")]
     {
         for key in [

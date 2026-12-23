@@ -63,33 +63,9 @@ inline void simulate(device float* t, device float* x, float start_position,
     x[num_steps] = current_x;
 }
 
-/**
- * @brief Simulates the end position of Ornstein-Uhlenbeck process
- */
-inline float end(float start_position, float theta, float sigma,
-                    float duration, float time_step, ulong seed, uint idx) {
-    float current_x = start_position;
-
-    float scale = sqrt(sigma * time_step);
-    uint num_steps = uint(ceil(duration / time_step));
-
+inline float end(float start_position, float decay, float std_dev, ulong seed, uint idx) {
     PhiloxState state = philox_init(seed, idx);
-
-    float mu;
-    float xi;
-
-    for (uint i = 0; i < num_steps - 1; ++i) {
-        mu = -theta * current_x;
-        xi = philox_normal(state);
-        current_x += mu * time_step + scale * xi;
-    }
-
-    float last_step = duration - float(num_steps - 1) * time_step;
-    xi = philox_normal(state);
-    mu = -theta * current_x;
-    current_x += mu * last_step + sqrt(sigma * last_step) * xi;
-
-    return current_x - start_position;
+    return start_position * decay + std_dev * philox_normal(state);
 }
 
 /**
@@ -97,12 +73,10 @@ inline float end(float start_position, float theta, float sigma,
  */
 kernel void mean(device atomic_float* out [[buffer(0)]],
                     constant float& start_position [[buffer(1)]],
-                    constant float& theta [[buffer(2)]],
-                    constant float& sigma [[buffer(3)]],
-                    constant float& duration [[buffer(4)]],
-                    constant float& time_step [[buffer(5)]],
-                    constant uint& particles [[buffer(6)]],
-                    constant ulong& seed [[buffer(7)]],
+                    constant float& decay [[buffer(2)]],
+                    constant float& std_dev [[buffer(3)]],
+                    constant uint& particles [[buffer(4)]],
+                    constant ulong& seed [[buffer(5)]],
                     uint tid [[thread_position_in_threadgroup]],
                     uint tg_size [[threads_per_threadgroup]],
                     uint idx [[thread_position_in_grid]],
@@ -111,7 +85,7 @@ kernel void mean(device atomic_float* out [[buffer(0)]],
     float val = 0.0f;
 
     if (idx < particles) {
-        val = end(start_position, theta, sigma, duration, time_step, seed, idx);
+        val = end(start_position, decay, std_dev, seed, idx);
     }
 
     float block_sum = threadgroup_reduce_sum(val, simd_sums, tid, tg_size);
@@ -126,12 +100,10 @@ kernel void mean(device atomic_float* out [[buffer(0)]],
  */
 kernel void msd(device atomic_float* out [[buffer(0)]],
                    constant float& start_position [[buffer(1)]],
-                   constant float& theta [[buffer(2)]],
-                   constant float& sigma [[buffer(3)]],
-                   constant float& duration [[buffer(4)]],
-                   constant float& time_step [[buffer(5)]],
-                   constant uint& particles [[buffer(6)]],
-                   constant ulong& seed [[buffer(7)]],
+                   constant float& decay [[buffer(2)]],
+                   constant float& std_dev [[buffer(3)]],
+                   constant uint& particles [[buffer(4)]],
+                   constant ulong& seed [[buffer(5)]],
                    uint tid [[thread_position_in_threadgroup]],
                    uint tg_size [[threads_per_threadgroup]],
                    uint idx [[thread_position_in_grid]],
@@ -140,7 +112,7 @@ kernel void msd(device atomic_float* out [[buffer(0)]],
     float val = 0.0f;
 
     if (idx < particles) {
-        float end_position = end(start_position, theta, sigma, duration, time_step, seed, idx);
+        float end_position = end(start_position, decay, std_dev, seed, idx);
         val = (end_position - start_position) * (end_position - start_position);
     }
 
@@ -156,13 +128,11 @@ kernel void msd(device atomic_float* out [[buffer(0)]],
  */
 kernel void raw_moment(device atomic_float* out [[buffer(0)]],
                           constant float& start_position [[buffer(1)]],
-                          constant float& theta [[buffer(2)]],
-                          constant float& sigma [[buffer(3)]],
+                          constant float& decay [[buffer(2)]],
+                          constant float& std_dev [[buffer(3)]],
                           constant int& order [[buffer(4)]],
-                          constant float& duration [[buffer(5)]],
-                          constant float& time_step [[buffer(6)]],
-                          constant uint& particles [[buffer(7)]],
-                          constant ulong& seed [[buffer(8)]],
+                          constant uint& particles [[buffer(5)]],
+                          constant ulong& seed [[buffer(6)]],
                           uint tid [[thread_position_in_threadgroup]],
                           uint tg_size [[threads_per_threadgroup]],
                           uint idx [[thread_position_in_grid]],
@@ -171,7 +141,7 @@ kernel void raw_moment(device atomic_float* out [[buffer(0)]],
     float val = 0.0f;
 
     if (idx < particles) {
-        float end_position = end(start_position, theta, sigma, duration, time_step, seed, idx);
+        float end_position = end(start_position, decay, std_dev, seed, idx);
         val = powi(end_position, order);
     }
 
@@ -189,12 +159,10 @@ kernel void central_moment(device atomic_float* out [[buffer(0)]],
                               constant int& order [[buffer(1)]],
                               constant float& mean [[buffer(2)]],
                               constant float& start_position [[buffer(3)]],
-                              constant float& theta [[buffer(4)]],
-                              constant float& sigma [[buffer(5)]],
-                              constant float& duration [[buffer(6)]],
-                              constant float& time_step [[buffer(7)]],
-                              constant uint& particles [[buffer(8)]],
-                              constant ulong& seed [[buffer(9)]],
+                              constant float& decay [[buffer(4)]],
+                              constant float& std_dev [[buffer(5)]],
+                              constant uint& particles [[buffer(6)]],
+                              constant ulong& seed [[buffer(7)]],
                               uint tid [[thread_position_in_threadgroup]],
                               uint tg_size [[threads_per_threadgroup]],
                               uint idx [[thread_position_in_grid]],
@@ -203,7 +171,7 @@ kernel void central_moment(device atomic_float* out [[buffer(0)]],
     float val = 0.0f;
 
     if (idx < particles) {
-        float end_position = end(start_position, theta, sigma, duration, time_step, seed, idx);
+        float end_position = end(start_position, decay, std_dev, seed, idx);
         val = powi(end_position - mean, order);
     }
 
@@ -219,13 +187,11 @@ kernel void central_moment(device atomic_float* out [[buffer(0)]],
  */
 kernel void frac_raw_moment(device atomic_float* out [[buffer(0)]],
                                constant float& start_position [[buffer(1)]],
-                               constant float& theta [[buffer(2)]],
-                               constant float& sigma [[buffer(3)]],
+                               constant float& decay [[buffer(2)]],
+                               constant float& std_dev [[buffer(3)]],
                                constant float& order [[buffer(4)]],
-                               constant float& duration [[buffer(5)]],
-                               constant float& time_step [[buffer(6)]],
-                               constant uint& particles [[buffer(7)]],
-                               constant ulong& seed [[buffer(8)]],
+                               constant uint& particles [[buffer(5)]],
+                               constant ulong& seed [[buffer(6)]],
                                uint tid [[thread_position_in_threadgroup]],
                                uint tg_size [[threads_per_threadgroup]],
                                uint idx [[thread_position_in_grid]],
@@ -234,7 +200,7 @@ kernel void frac_raw_moment(device atomic_float* out [[buffer(0)]],
     float val = 0.0f;
 
     if (idx < particles) {
-        float end_position = end(start_position, theta, sigma, duration, time_step, seed, idx);
+        float end_position = end(start_position, decay, std_dev, seed, idx);
         val = pow(abs(end_position), order);
     }
 
@@ -252,12 +218,10 @@ kernel void frac_central_moment(device atomic_float* out [[buffer(0)]],
                                    constant float& mean [[buffer(1)]],
                                    constant float& order [[buffer(2)]],
                                    constant float& start_position [[buffer(3)]],
-                                   constant float& theta [[buffer(4)]],
-                                   constant float& sigma [[buffer(5)]],
-                                   constant float& duration [[buffer(6)]],
-                                   constant float& time_step [[buffer(7)]],
-                                   constant uint& particles [[buffer(8)]],
-                                   constant ulong& seed [[buffer(9)]],
+                                   constant float& decay [[buffer(4)]],
+                                   constant float& std_dev [[buffer(5)]],
+                                   constant uint& particles [[buffer(6)]],
+                                   constant ulong& seed [[buffer(7)]],
                                    uint tid [[thread_position_in_threadgroup]],
                                    uint tg_size [[threads_per_threadgroup]],
                                    uint idx [[thread_position_in_grid]],
@@ -266,7 +230,7 @@ kernel void frac_central_moment(device atomic_float* out [[buffer(0)]],
     float val = 0.0f;
 
     if (idx < particles) {
-        float end_position = end(start_position, theta, sigma, duration, time_step, seed, idx);
+        float end_position = end(start_position, decay, std_dev, seed, idx);
         val = pow(abs(end_position - mean), order);
     }
 

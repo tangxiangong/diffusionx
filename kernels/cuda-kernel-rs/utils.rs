@@ -5,17 +5,6 @@ use cuda_device::{
     thread, warp,
 };
 
-// Reserve the last increment even when duration is an exact multiple of dt.
-pub(super) fn full_steps(duration: f32, dt: f32) -> u64 {
-    let ratio = duration / dt;
-    let whole = ratio as u64;
-    if whole as f32 == ratio && whole > 0 {
-        whole - 1
-    } else {
-        whole
-    }
-}
-
 // All lanes, including padding lanes, must reach the barrier.
 #[cfg(not(test))]
 #[inline(always)]

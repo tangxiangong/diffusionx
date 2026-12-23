@@ -63,7 +63,7 @@ unsafe fn standard_stable_rand(
 ) {
     let i = thread::index_1d().get();
     if (i as u64) < len {
-        let (v, w) = angle_and_weight(seed, i as u64, 0);
+        let (v, w) = angle_and_weight(seed, i as u64);
         unsafe { *out.add(i) = stable(alpha, beta, inv_alpha, exponent, shift, scale, v, w) };
     }
 }
@@ -88,7 +88,7 @@ mod tests {
             (0xd16cfe09, 0x94fdcceb, 0x5001e420, 0x24126ea1)
         );
         assert!(uniform(0) > 0.0 && uniform(u32::MAX) == 1.0);
-        let (angle, weight) = angle_and_weight(0, 0, 0);
+        let (angle, weight) = angle_and_weight(0, 0);
         assert!((angle - (uniform(0x6627e8d5) * core::f32::consts::PI - FRAC_PI_2)).abs() < 1e-6);
         assert!((weight + uniform(0xe169c58d).ln()).abs() < 1e-6);
     }
