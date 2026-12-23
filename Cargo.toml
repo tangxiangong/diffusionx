@@ -47,7 +47,7 @@ derive_builder = { version = "0.20", optional = true }
 dispatch2 = { version = "0.3", optional = true }
 either = { version = "1", optional = true }
 gauss-quad = "0.3"
-mimalloc = { version = "0.1", optional = true }
+mimalloc = { version = "3", optional = true }
 num-complex = "0.4"
 num-traits = "0.2"
 objc2 = { version = "0.6", optional = true }
