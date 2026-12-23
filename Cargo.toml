@@ -8,8 +8,8 @@ license = "MIT OR Apache-2.0"
 name = "diffusionx"
 readme = "README.md"
 repository = "https://github.com/tangxiangong/diffusionx"
-rust-version = "1.88"
-version = "0.12.1"
+rust-version = "1.89"
+version = "0.13.0"
 
 [package.metadata.docs.rs]
 features = ["io", "visualize"]
@@ -21,6 +21,7 @@ name = "diffusionx"
 
 [features]
 cuda = ["dep:cudarc"]
+cuda-oxide = ["dep:cudarc"]
 default = ["mimalloc"]
 io = ["dep:csv"]
 metal = [
@@ -46,7 +47,7 @@ derive_builder = { version = "0.20", optional = true }
 dispatch2 = { version = "0.3", optional = true }
 either = { version = "1", optional = true }
 gauss-quad = "0.3"
-mimalloc = { version = "0.1", optional = true }
+mimalloc = { version = "3", optional = true }
 num-complex = "0.4"
 num-traits = "0.2"
 objc2 = { version = "0.6", optional = true }
@@ -63,6 +64,11 @@ rand_xoshiro = "0.8"
 rayon = "1.12"
 realfft = "3.5"
 thiserror = "2"
+
+[build-dependencies]
+cudarc = { version = "0.19", optional = true, default-features = false, features = [
+    "std", "driver", "dynamic-loading", "cuda-version-from-build-system",
+] }
 
 [dev-dependencies]
 criterion = "0.8"

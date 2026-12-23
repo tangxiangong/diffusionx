@@ -90,5 +90,5 @@ pub mod utils;
 pub mod visualize;
 
 /// GPU acceleration module
-#[cfg(any(feature = "cuda", feature = "metal"))]
+#[cfg(any(feature = "cuda", feature = "cuda-oxide", feature = "metal"))]
 pub mod gpu;

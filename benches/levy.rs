@@ -25,7 +25,7 @@ fn criterion_benchmark(_: &mut Criterion) {
         })
     });
 
-    #[cfg(feature = "cuda")]
+    #[cfg(any(feature = "cuda", feature = "cuda-oxide"))]
     criterion.bench_function("levy-frac-raw-moment-cuda-f32", |b| {
         b.iter(|| {
             let _ = levy

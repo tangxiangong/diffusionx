@@ -7,7 +7,7 @@ use cudarc::{
     driver::{CudaFunction, CudaModule, PushKernelArg},
     nvrtc::Ptx,
 };
-use rand::Rng;
+use rand::RngExt;
 use std::sync::{Arc, LazyLock};
 
 static MODULE: LazyLock<XResult<Arc<CudaModule>>> = LazyLock::new(|| {
@@ -61,12 +61,17 @@ generate_cuda_rng!(std_stable_rands_impl, STD_STABLE_RNG, alpha: f32, beta: f32,
 
 /// Generate standard stable random numbers on the CUDA GPU.
 pub fn standard_stable_rands(alpha: f32, beta: f32, len: usize) -> XResult<Vec<f32>> {
-    let (inv_alpha, one_minus_alpha_div_alpha, b, s) = if (alpha - 1.0).abs() < 1e-3 {
+    crate::random::stable::StandardStable::new(alpha, beta)?;
+    let (inv_alpha, one_minus_alpha_div_alpha, b, s) = if alpha == 1.0 {
         (0.0, 0.0, 0.0, 0.0)
     } else {
         let inv_alpha = 1.0 / alpha;
         let one_minus_alpha_div_alpha = (1.0 - alpha) * inv_alpha;
-        let tmp = beta * (alpha * std::f32::consts::FRAC_PI_2).tan();
+        let tmp = if alpha == 2.0 {
+            0.0
+        } else {
+            (f64::from(beta) * (f64::from(alpha) * std::f64::consts::FRAC_PI_2).tan()) as f32
+        };
         let b = tmp.atan() * inv_alpha;
         let s = (1.0 + tmp * tmp).powf(0.5 * inv_alpha);
         (inv_alpha, one_minus_alpha_div_alpha, b, s)

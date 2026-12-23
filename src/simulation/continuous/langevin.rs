@@ -1,6 +1,6 @@
 //! Langevin equation simulation
 
-use crate::{FloatExt, XResult, check_duration_time_step, random::normal, simulation::prelude::*};
+use crate::{FloatExt, XResult, random::normal, simulation::prelude::*};
 use rand_distr::{Distribution, StandardNormal};
 
 /// Langevin equation.
@@ -75,8 +75,29 @@ where
     G: Fn(T, T) -> T + Clone + Send + Sync,
     StandardNormal: Distribution<T>,
 {
+    fn process_kind(&self) -> ProcessKind {
+        ProcessKind::Markov
+    }
+
     fn start(&self) -> T {
         self.start_position
+    }
+
+    fn stepper(
+        &self,
+        duration: T,
+        time_step: T,
+        _domain: (T, T),
+    ) -> XResult<Option<Stepper<'_, T>>> {
+        let mut rng = rand::rng();
+        grid_stepper(self.start(), duration, time_step, move |x, t, dt| {
+            let noise = normal::standard_rand_with_rng::<T, _>(&mut rng);
+            Ok(
+                x + ((self.drift_func)(x, t) * dt
+                    + (self.diffusion_func)(x, t) * noise * dt.sqrt()),
+            )
+        })
+        .map(Some)
     }
 
     fn simulate(&self, duration: T, time_step: T) -> XResult<(Vec<T>, Vec<T>)> {
@@ -90,36 +111,7 @@ where
     }
 
     fn displacement(&self, duration: T, time_step: T) -> XResult<T> {
-        check_duration_time_step(duration, time_step)?;
-
-        let drift = self.get_drift_func();
-        let diffusion = self.get_diffusion_func();
-
-        let num_steps = (duration / time_step).ceil().to_usize().unwrap();
-
-        let mut scale = time_step.sqrt();
-        let mut current_x = self.start_position;
-        let mut current_t = T::zero();
-        let mut mu;
-        let mut diffusivity;
-
-        let noises = normal::standard_rands::<T>(num_steps - 1);
-
-        for xi in noises {
-            mu = drift(current_x, current_t);
-            diffusivity = diffusion(current_x, current_t);
-            current_x += mu * time_step + diffusivity * xi * scale;
-            current_t += time_step;
-        }
-
-        let last_step = duration - current_t;
-        scale = last_step.sqrt();
-        mu = drift(current_x, current_t);
-        diffusivity = diffusion(current_x, current_t);
-
-        current_x += mu * last_step + diffusivity * normal::standard_rand::<T>() * scale;
-
-        Ok(current_x - self.start_position)
+        super::displacement(self, duration, time_step)
     }
 }
 
@@ -155,40 +147,11 @@ where
     G: Fn(T, T) -> T + Send + Sync,
     StandardNormal: Distribution<T>,
 {
-    check_duration_time_step(duration, time_step)?;
-
-    let num_steps = (duration / time_step).ceil().to_usize().unwrap();
-    let mut t = Vec::with_capacity(num_steps + 1);
-    let mut x = Vec::with_capacity(num_steps + 1);
-
-    t.push(T::zero());
-    x.push(start_position);
-
-    let mut scale = time_step.sqrt();
-    let noises = normal::standard_rands::<T>(num_steps - 1);
-    let mut current_t = T::zero();
-    let mut current_x = start_position;
-    let mut mu;
-    let mut diffusivity;
-
-    for xi in noises {
-        mu = drift(current_x, current_t);
-        diffusivity = diffusion(current_x, current_t);
-        current_x += mu * time_step + diffusivity * xi * scale;
-        current_t += time_step;
-        t.push(current_t);
-        x.push(current_x);
-    }
-
-    let last_step = duration - current_t;
-    scale = last_step.sqrt();
-    mu = drift(current_x, current_t);
-    diffusivity = diffusion(current_x, current_t);
-    current_x += mu * last_step + diffusivity * normal::standard_rand::<T>() * scale;
-    x.push(current_x);
-    t.push(duration);
-
-    Ok((t, x))
+    super::path(
+        &Langevin::new(drift, diffusion, start_position)?,
+        duration,
+        time_step,
+    )
 }
 
 #[cfg(test)]

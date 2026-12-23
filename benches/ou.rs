@@ -21,7 +21,7 @@ fn criterion_benchmark(c: &mut Criterion) {
         })
     });
 
-    #[cfg(feature = "cuda")]
+    #[cfg(any(feature = "cuda", feature = "cuda-oxide"))]
     c.bench_function("ou-msd-cuda-f32", |b| {
         b.iter(|| {
             let _ = ou

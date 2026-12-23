@@ -7,6 +7,7 @@ use cudarc::{
     driver::{CudaFunction, CudaModule},
     nvrtc::Ptx,
 };
+use rand::RngExt as _;
 use std::sync::{Arc, LazyLock};
 
 static MODULE: LazyLock<XResult<Arc<CudaModule>>> = LazyLock::new(|| {
@@ -39,13 +40,13 @@ static FRAC_CENTRAL_MOMENT_KERNEL: LazyLock<XResult<CudaFunction>> = LazyLock::n
     Ok(kernel)
 });
 
-subscribe_gpu_function!(MODULE, mean, MEAN_KERNEL, (alpha: f32, start_position: f32, duration: f32, time_step: f32, inv_alpha: f32, one_minus_alpha_div_alpha: f32));
+subscribe_gpu_function!(MODULE, mean, MEAN_KERNEL, (alpha: f32, start_position: f32, scale: f32, inv_alpha: f32, one_minus_alpha_div_alpha: f32));
 
-subscribe_gpu_function!(MODULE, raw_moment, RAW_MOMENT_KERNEL, (alpha: f32, start_position: f32, order: i32, duration: f32, time_step: f32, inv_alpha: f32, one_minus_alpha_div_alpha: f32));
+subscribe_gpu_function!(MODULE, raw_moment, RAW_MOMENT_KERNEL, (alpha: f32, start_position: f32, order: i32, scale: f32, inv_alpha: f32, one_minus_alpha_div_alpha: f32));
 
-subscribe_gpu_function!(MODULE, frac_raw_moment, FRAC_RAW_MOMENT_KERNEL, (alpha: f32, start_position: f32, order: f32, duration: f32, time_step: f32, inv_alpha: f32, one_minus_alpha_div_alpha: f32));
+subscribe_gpu_function!(MODULE, frac_raw_moment, FRAC_RAW_MOMENT_KERNEL, (alpha: f32, start_position: f32, order: f32, scale: f32, inv_alpha: f32, one_minus_alpha_div_alpha: f32));
 
-subscribe_central_moment_gpu_function!(MODULE, frac_central_moment, FRAC_CENTRAL_MOMENT_KERNEL, (alpha: f32, start_position: f32, duration: f32, time_step: f32, inv_alpha: f32, one_minus_alpha_div_alpha: f32), f32);
+subscribe_central_moment_gpu_function!(MODULE, frac_central_moment, FRAC_CENTRAL_MOMENT_KERNEL, (alpha: f32, start_position: f32, scale: f32, inv_alpha: f32, one_minus_alpha_div_alpha: f32), f32);
 
 impl<T: FloatExt> GPUMoment for Levy<T> {
     fn central_moment_gpu(
@@ -55,9 +56,10 @@ impl<T: FloatExt> GPUMoment for Levy<T> {
         particles: usize,
         time_step: f32,
     ) -> XResult<f32> {
+        crate::gpu::check_moment_params(duration, particles, time_step)?;
         let alpha = self.get_alpha().to_f32().unwrap();
-        if (alpha - 2.0).abs() <= f32::EPSILON {
-            let bm = Bm::<f32>::default();
+        if (alpha - 2.0).abs() < f32::EPSILON {
+            let bm = Bm::new(self.get_start_position().to_f32().unwrap(), 1.0f32)?;
             return bm.central_moment_gpu(duration, order, particles, time_step);
         }
         if alpha <= order as f32 || order < 0 {
@@ -73,9 +75,10 @@ impl<T: FloatExt> GPUMoment for Levy<T> {
         particles: usize,
         time_step: f32,
     ) -> XResult<f32> {
+        crate::gpu::check_moment_params(duration, particles, time_step)?;
         let alpha = self.get_alpha().to_f32().unwrap();
         if (alpha - 2.0).abs() < f32::EPSILON {
-            let bm = Bm::<f32>::default();
+            let bm = Bm::new(self.get_start_position().to_f32().unwrap(), 1.0f32)?;
             return bm.raw_moment_gpu(duration, order, particles, time_step);
         }
 
@@ -90,8 +93,7 @@ impl<T: FloatExt> GPUMoment for Levy<T> {
             mean(
                 alpha,
                 self.get_start_position().to_f32().unwrap(),
-                duration,
-                time_step,
+                duration.powf(inv_alpha),
                 inv_alpha,
                 one_minus_alpha_div_alpha,
                 particles,
@@ -103,8 +105,7 @@ impl<T: FloatExt> GPUMoment for Levy<T> {
                 alpha,
                 self.get_start_position().to_f32().unwrap(),
                 order,
-                duration,
-                time_step,
+                duration.powf(inv_alpha),
                 inv_alpha,
                 one_minus_alpha_div_alpha,
                 particles,
@@ -113,9 +114,10 @@ impl<T: FloatExt> GPUMoment for Levy<T> {
     }
 
     fn msd_gpu(&self, duration: f32, particles: usize, time_step: f32) -> XResult<f32> {
+        crate::gpu::check_moment_params(duration, particles, time_step)?;
         let alpha = self.get_alpha().to_f32().unwrap();
         if (alpha - 2.0).abs() < f32::EPSILON {
-            let bm = Bm::<f32>::default();
+            let bm = Bm::new(self.get_start_position().to_f32().unwrap(), 1.0f32)?;
             bm.msd_gpu(duration, particles, time_step)
         } else {
             Err(XError::Other("Not Exist".into()))
@@ -123,9 +125,10 @@ impl<T: FloatExt> GPUMoment for Levy<T> {
     }
 
     fn mean_gpu(&self, duration: f32, particles: usize, time_step: f32) -> XResult<f32> {
+        crate::gpu::check_moment_params(duration, particles, time_step)?;
         let alpha = self.get_alpha().to_f32().unwrap();
         if (alpha - 2.0).abs() < f32::EPSILON {
-            let bm = Bm::<f32>::default();
+            let bm = Bm::new(self.get_start_position().to_f32().unwrap(), 1.0f32)?;
             return bm.mean_gpu(duration, particles, time_step);
         }
 
@@ -138,8 +141,7 @@ impl<T: FloatExt> GPUMoment for Levy<T> {
         mean(
             alpha,
             self.get_start_position().to_f32().unwrap(),
-            duration,
-            time_step,
+            duration.powf(inv_alpha),
             inv_alpha,
             one_minus_alpha_div_alpha,
             particles,
@@ -153,9 +155,10 @@ impl<T: FloatExt> GPUMoment for Levy<T> {
         particles: usize,
         time_step: f32,
     ) -> XResult<f32> {
+        crate::gpu::check_moment_params(duration, particles, time_step)?;
         let alpha = self.get_alpha().to_f32().unwrap();
         if (alpha - 2.0).abs() < f32::EPSILON {
-            let bm = Bm::<f32>::default();
+            let bm = Bm::new(self.get_start_position().to_f32().unwrap(), 1.0f32)?;
             return bm.frac_central_moment_gpu(duration, order, particles, time_step);
         }
         if alpha < 1.0 {
@@ -166,8 +169,7 @@ impl<T: FloatExt> GPUMoment for Levy<T> {
         frac_central_moment(
             alpha,
             self.get_start_position().to_f32().unwrap(),
-            duration,
-            time_step,
+            duration.powf(inv_alpha),
             inv_alpha,
             one_minus_alpha_div_alpha,
             order,
@@ -182,9 +184,10 @@ impl<T: FloatExt> GPUMoment for Levy<T> {
         particles: usize,
         time_step: f32,
     ) -> XResult<f32> {
+        crate::gpu::check_moment_params(duration, particles, time_step)?;
         let alpha = self.get_alpha().to_f32().unwrap();
         if (alpha - 2.0).abs() < f32::EPSILON {
-            let bm = Bm::<f32>::default();
+            let bm = Bm::new(self.get_start_position().to_f32().unwrap(), 1.0f32)?;
             return bm.frac_raw_moment_gpu(duration, order, particles, time_step);
         }
         if alpha < order {
@@ -196,11 +199,31 @@ impl<T: FloatExt> GPUMoment for Levy<T> {
             alpha,
             self.get_start_position().to_f32().unwrap(),
             order,
-            duration,
-            time_step,
+            duration.powf(inv_alpha),
             inv_alpha,
             one_minus_alpha_div_alpha,
             particles,
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn gaussian_limit_preserves_location_and_variance() {
+        let levy = Levy::new(4f32, 2.0).unwrap();
+        assert!((levy.mean_gpu(1.0, 65536, 0.1).unwrap() - 4.0).abs() < 0.05);
+        assert!((levy.msd_gpu(1.0, 65536, 0.1).unwrap() - 2.0).abs() < 0.1);
+    }
+
+    #[test]
+    fn cauchy_fractional_moment_scales_with_duration() {
+        let levy = Levy::new(0f32, 1.0).unwrap();
+        // E |X_t|^q = t^q / cos(pi q / 2) for a symmetric Cauchy process.
+        let expected = 16f32.powf(0.25) / std::f32::consts::FRAC_PI_8.cos();
+        let value = levy.frac_raw_moment_gpu(16.0, 0.25, 65536, 0.01).unwrap();
+        assert!((value - expected).abs() < 0.06, "value={value}");
     }
 }

@@ -76,15 +76,11 @@ impl<T: FloatExt, SP: ContinuousProcess<T> + Clone> Moment<T> for ContinuousTraj
 
         let values = (0..particles)
             .into_par_iter()
-            .map(|_| {
-                let delta_x = match self.sp.displacement(duration, time_step) {
-                    Ok(delta_x) => delta_x,
-                    Err(e) => panic!("{}", e),
-                };
-
-                delta_x * delta_x
+            .map(|_| -> XResult<T> {
+                let delta_x = self.sp.displacement(duration, time_step)?;
+                Ok(delta_x * delta_x)
             })
-            .sum::<T>();
+            .sum::<XResult<T>>()?;
 
         let result = values / (T::from(particles).unwrap());
         Ok(result)
@@ -112,14 +108,11 @@ impl<T: FloatExt, SP: ContinuousProcess<T> + Clone> Moment<T> for ContinuousTraj
 
         let values = (0..particles)
             .into_par_iter()
-            .map(|_| {
-                let end = match self.sp.end(duration, time_step) {
-                    Ok(end) => end,
-                    Err(e) => panic!("{}", e),
-                };
-                if order == 1 { end } else { end.powi(order) }
+            .map(|_| -> XResult<T> {
+                let end = self.sp.end(duration, time_step)?;
+                Ok(if order == 1 { end } else { end.powi(order) })
             })
-            .sum::<T>();
+            .sum::<XResult<T>>()?;
 
         let result = values / (T::from(particles).unwrap());
         Ok(result)
@@ -145,18 +138,15 @@ impl<T: FloatExt, SP: ContinuousProcess<T> + Clone> Moment<T> for ContinuousTraj
         let duration = self.duration;
         let values = (0..particles)
             .into_par_iter()
-            .map(|_| {
-                let end_position = match self.sp.end(duration, time_step) {
-                    Ok(end_position) => end_position,
-                    Err(e) => panic!("{}", e),
-                };
-                if order == 1 {
+            .map(|_| -> XResult<T> {
+                let end_position = self.sp.end(duration, time_step)?;
+                Ok(if order == 1 {
                     end_position - mean
                 } else {
                     (end_position - mean).powi(order)
-                }
+                })
             })
-            .sum::<T>();
+            .sum::<XResult<T>>()?;
 
         let result = values / (T::from(particles).unwrap());
         Ok(result)
@@ -184,18 +174,15 @@ impl<T: FloatExt, SP: ContinuousProcess<T> + Clone> Moment<T> for ContinuousTraj
 
         let values = (0..particles)
             .into_par_iter()
-            .map(|_| {
-                let end = match self.sp.end(duration, time_step) {
-                    Ok(end) => end,
-                    Err(e) => panic!("{}", e),
-                };
-                if order == T::one() {
+            .map(|_| -> XResult<T> {
+                let end = self.sp.end(duration, time_step)?;
+                Ok(if order == T::one() {
                     end.abs()
                 } else {
                     end.abs().powf(order)
-                }
+                })
             })
-            .sum::<T>();
+            .sum::<XResult<T>>()?;
 
         let result = values / (T::from(particles).unwrap());
         Ok(result)
@@ -221,18 +208,15 @@ impl<T: FloatExt, SP: ContinuousProcess<T> + Clone> Moment<T> for ContinuousTraj
         let duration = self.duration;
         let values = (0..particles)
             .into_par_iter()
-            .map(|_| {
-                let end_position = match self.sp.end(duration, time_step) {
-                    Ok(end_position) => end_position,
-                    Err(e) => panic!("{}", e),
-                };
-                if order == T::one() {
+            .map(|_| -> XResult<T> {
+                let end_position = self.sp.end(duration, time_step)?;
+                Ok(if order == T::one() {
                     (end_position - mean).abs()
                 } else {
                     (end_position - mean).abs().powf(order)
-                }
+                })
             })
-            .sum::<T>();
+            .sum::<XResult<T>>()?;
 
         let result = values / (T::from(particles).unwrap());
         Ok(result)
@@ -419,14 +403,15 @@ impl<SP: PointProcess<T, X> + Clone, T: FloatExt, X: RealExt> Moment for PointTr
 
         let values = (0..particles)
             .into_par_iter()
-            .map(|_| {
-                let delta_x = match self.sp.displacement(duration) {
-                    Ok(delta_x) => delta_x.to_f64().unwrap(),
-                    Err(e) => panic!("{}", e),
-                };
-                delta_x * delta_x
+            .map(|_| -> XResult<f64> {
+                let delta_x = self
+                    .sp
+                    .displacement(duration)?
+                    .to_f64()
+                    .ok_or(SimulationError::Unknown)?;
+                Ok(delta_x * delta_x)
             })
-            .sum::<f64>();
+            .sum::<XResult<f64>>()?;
 
         let result = values / (particles as f64);
         Ok(result)
@@ -454,18 +439,19 @@ impl<SP: PointProcess<T, X> + Clone, T: FloatExt, X: RealExt> Moment for PointTr
 
         let values = (0..particles)
             .into_par_iter()
-            .map(|_| {
-                let end_position = match self.sp.end(duration) {
-                    Ok(end_position) => end_position.to_f64().unwrap(),
-                    Err(e) => panic!("{}", e),
-                };
-                if order == 1 {
+            .map(|_| -> XResult<f64> {
+                let end_position = self
+                    .sp
+                    .end(duration)?
+                    .to_f64()
+                    .ok_or(SimulationError::Unknown)?;
+                Ok(if order == 1 {
                     end_position
                 } else {
                     end_position.powi(order)
-                }
+                })
             })
-            .sum::<f64>();
+            .sum::<XResult<f64>>()?;
 
         let result = values / (particles as f64);
         Ok(result)
@@ -487,18 +473,19 @@ impl<SP: PointProcess<T, X> + Clone, T: FloatExt, X: RealExt> Moment for PointTr
         let duration = self.duration.unwrap();
         let values = (0..particles)
             .into_par_iter()
-            .map(|_| {
-                let end_position = match self.sp.end(duration) {
-                    Ok(end_position) => end_position.to_f64().unwrap(),
-                    Err(e) => panic!("{}", e),
-                };
-                if order == 1 {
+            .map(|_| -> XResult<f64> {
+                let end_position = self
+                    .sp
+                    .end(duration)?
+                    .to_f64()
+                    .ok_or(SimulationError::Unknown)?;
+                Ok(if order == 1 {
                     end_position - mean
                 } else {
                     (end_position - mean).powi(order)
-                }
+                })
             })
-            .sum::<f64>();
+            .sum::<XResult<f64>>()?;
 
         let result = values / (particles as f64);
         Ok(result)
@@ -526,18 +513,19 @@ impl<SP: PointProcess<T, X> + Clone, T: FloatExt, X: RealExt> Moment for PointTr
 
         let values = (0..particles)
             .into_par_iter()
-            .map(|_| {
-                let end_position = match self.sp.end(duration) {
-                    Ok(end_position) => end_position.to_f64().unwrap(),
-                    Err(e) => panic!("{}", e),
-                };
-                if order == 1.0 {
+            .map(|_| -> XResult<f64> {
+                let end_position = self
+                    .sp
+                    .end(duration)?
+                    .to_f64()
+                    .ok_or(SimulationError::Unknown)?;
+                Ok(if order == 1.0 {
                     end_position.abs()
                 } else {
                     end_position.abs().powf(order)
-                }
+                })
             })
-            .sum::<f64>();
+            .sum::<XResult<f64>>()?;
 
         let result = values / (particles as f64);
         Ok(result)
@@ -559,18 +547,19 @@ impl<SP: PointProcess<T, X> + Clone, T: FloatExt, X: RealExt> Moment for PointTr
         let duration = self.duration.unwrap();
         let values = (0..particles)
             .into_par_iter()
-            .map(|_| {
-                let end_position = match self.sp.end(duration) {
-                    Ok(end_position) => end_position.to_f64().unwrap(),
-                    Err(e) => panic!("{}", e),
-                };
-                if order == 1.0 {
+            .map(|_| -> XResult<f64> {
+                let end_position = self
+                    .sp
+                    .end(duration)?
+                    .to_f64()
+                    .ok_or(SimulationError::Unknown)?;
+                Ok(if order == 1.0 {
                     (end_position - mean).abs()
                 } else {
                     (end_position - mean).abs().powf(order)
-                }
+                })
             })
-            .sum::<f64>();
+            .sum::<XResult<f64>>()?;
 
         let result = values / (particles as f64);
         Ok(result)

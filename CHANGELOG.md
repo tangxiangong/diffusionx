@@ -2,6 +2,31 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.13.0] - 2026-12-23
+
+DiffusionX 0.13.0 fixes a bias in first-passage estimates and speeds up GPU moment calculations. It also lets you build the CUDA kernels from Rust.
+
+### First-passage estimates
+
+Earlier versions could restart a trajectory as the observation window grew, changing the distribution of first exits ([#52](https://github.com/tangxiangong/diffusionx/issues/52)). Each sample now follows one trajectory until it exits or reaches the time limit.
+
+**First-passage moments now estimate the moments of `min(T, max_duration)`.** For example, if two paths exit at 2 and 4 seconds and a third is still inside at 9 seconds, the estimated mean is (2 + 4 + 9) / 3 = 5 seconds. This matters most when many paths reach the time limit.
+
+Built-in processes can stop sampling at the first exit. Custom processes can supply `stepper` or `event_stepper` to do the same. See the [CIR example](https://github.com/tangxiangong/diffusionx/blob/v0.13.0/examples/CIR.rs).
+
+### GPU acceleration
+
+- CUDA, CUDA Oxide and Metal now sample terminal values directly for Brownian motion, Ornstein–Uhlenbeck processes and symmetric Lévy motion. Moment estimates no longer require simulating intermediate steps.
+- Choose one GPU feature. Use `cuda` for NVCC, `cuda-oxide` for the bundled Rust kernels, or `metal` for Apple GPUs. Native CUDA Oxide builds detect the first visible GPU unless you set `CUDA_OXIDE_TARGET`.
+- CUDA stable sampling now agrees with the CPU near α = 1. Moment calculations distinguish displacement from position for nonzero starting values.
+
+### Upgrading from 0.12.x
+
+- Use Rust 1.89 or newer and set `diffusionx = "0.13"`.
+- Implement `PointProcess::simulate_with_duration` with a single path including the horizon. For `BrownianExcursion` and `BrownianMeander`, import `ContinuousProcess` and call `process.fpt(domain, max_duration, time_step)`.
+- Stable clocks require 0 < α < 1. Birth–death paths stay nonnegative. Corrections to conditioned paths, correlated noise, stable laws, inverse clocks and occupation times can change numerical results. Sampling errors now propagate through first-passage calculations.
+- If you launch GPU kernels directly, update the moment argument lists to match the [kernel sources](https://github.com/tangxiangong/diffusionx/tree/v0.13.0/kernels). CUDA central moments take the mean before the order.
+
 ## [0.12.0] - 2026-05-21
 
 ### 🚜 Refactor

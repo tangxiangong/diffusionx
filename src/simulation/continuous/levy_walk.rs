@@ -1,13 +1,6 @@
-use crate::{
-    FloatExt, SimulationError, XResult, check_duration_time_step,
-    random::{PAR_THRESHOLD, exponential, stable},
-    simulation::prelude::*,
-    utils::{cumsum, linear_interpolate},
-};
+use crate::{FloatExt, SimulationError, XResult, random::stable, simulation::prelude::*};
 use rand::prelude::*;
 use rand_distr::{Exp1, uniform::SampleUniform};
-use rand_xoshiro::Xoshiro256PlusPlus;
-use rayon::prelude::*;
 
 /// Lévy walk
 ///
@@ -16,9 +9,10 @@ use rayon::prelude::*;
 /// A Lévy walk is a random walk model where the walker moves with a constant velocity
 /// between turning points. At each turning point, the walker randomly chooses a new
 /// direction and a new flight time \(\tau\) from a heavy-tailed distribution
-/// \(\psi(\tau) \sim \tau^{-1-\alpha}\), with \(0 < \alpha \le 1\).
+/// \(\psi(\tau) \sim \tau^{-1-\alpha}\), with \(0 < \alpha < 1\).
 /// The flight length is proportional to the flight time,
 /// \(l = v\tau\), where \(v\) is the constant velocity.
+/// At alpha = 1 the flight time is exponential with unit rate.
 #[derive(Clone, Debug)]
 pub struct LevyWalk<T: FloatExt = f64> {
     /// The waiting time distribution exponent
@@ -56,13 +50,13 @@ impl<T: FloatExt> LevyWalk<T> {
     /// let levy_walk = LevyWalk::new(0.5, 1.0, 0.0).unwrap();
     /// ```
     pub fn new(alpha: T, velocity: T, start_position: T) -> XResult<Self> {
-        if alpha <= T::zero() || alpha > T::one() {
+        if !alpha.is_finite() || alpha <= T::zero() || alpha > T::one() {
             return Err(SimulationError::InvalidParameters(format!(
                 "The `alpha` must be between 0 and 1, got {alpha:?}"
             ))
             .into());
         }
-        if velocity <= T::zero() {
+        if !velocity.is_finite() || velocity <= T::zero() {
             return Err(SimulationError::InvalidParameters(format!(
                 "The `velocity` must be positive, got {velocity:?}"
             ))
@@ -90,12 +84,12 @@ impl<T: FloatExt> LevyWalk<T> {
         self.start_position
     }
 
-    /// Simulate the Lévy walk
+    /// Return the turn times and positions after `num_step` flights, including
+    /// the initial state. Zero steps and unrepresentable flight times return errors.
     ///
     /// # Arguments
     ///
-    /// * `duration` - The duration of the simulation.
-    /// * `time_step` - The time step of the simulation.
+    /// * `num_step` - The number of flights.
     ///
     /// # Example
     ///
@@ -103,7 +97,7 @@ impl<T: FloatExt> LevyWalk<T> {
     /// use diffusionx::simulation::{continuous::LevyWalk, prelude::*};
     ///
     /// let levy_walk = LevyWalk::new(0.5, 1.0, 0.0).unwrap();
-    /// let (t, x) = levy_walk.simulate(10.0, 0.1).unwrap();
+    /// let (t, x) = levy_walk.simulate_with_step(10).unwrap();
     /// ```
     pub fn simulate_with_step(&self, num_step: usize) -> XResult<(Vec<T>, Vec<T>)>
     where
@@ -127,55 +121,101 @@ impl<T: FloatExt> LevyWalk<T> {
     }
 }
 
+// Flight durations and independent direction choices are sampled once per turn.
+fn flights<T: FloatExt + SampleUniform>(
+    alpha: T,
+    velocity: T,
+) -> XResult<impl FnMut() -> XResult<(T, T)>>
+where
+    Exp1: Distribution<T>,
+{
+    let waiting = if alpha == T::one() {
+        None
+    } else {
+        Some(stable::StandardSkewStable::new(alpha)?)
+    };
+    let mut rng = rand::rng();
+    Ok(move || {
+        let wait = match waiting {
+            Some(law) => law.sample(&mut rng),
+            None => Exp1.sample(&mut rng),
+        };
+        if wait.is_nan() || wait <= T::zero() {
+            return Err(SimulationError::InvalidTimeStep("nonpositive flight time".into()).into());
+        }
+        let direction = if rng.random_bool(0.5) {
+            velocity
+        } else {
+            -velocity
+        };
+        Ok((wait, direction))
+    })
+}
+
 impl<T: FloatExt + SampleUniform> ContinuousProcess<T> for LevyWalk<T>
 where
     Exp1: Distribution<T>,
 {
+    fn process_kind(&self) -> ProcessKind {
+        ProcessKind::AugmentedMarkov
+    }
+
     fn start(&self) -> T {
         self.start_position
     }
 
-    fn simulate(&self, duration: T, time_step: T) -> XResult<(Vec<T>, Vec<T>)> {
-        let (t, x) = self.simulate_with_duration(duration)?;
-        linear_interpolate(&t, &x, time_step)
+    fn stepper(
+        &self,
+        duration: T,
+        time_step: T,
+        _domain: (T, T),
+    ) -> XResult<Option<Stepper<'_, T>>> {
+        let mut next = flights(self.alpha, self.velocity)?;
+        let mut flight = T::zero();
+        let mut velocity = T::zero();
+        grid_stepper(self.start(), duration, time_step, move |mut x, _, dt| {
+            let mut remaining = dt;
+            while remaining > T::zero() {
+                if flight <= T::zero() {
+                    (flight, velocity) = next()?;
+                }
+                let span = remaining.min(flight);
+                if remaining - span == remaining {
+                    return Err(SimulationError::InvalidTimeStep(
+                        "flight time cannot advance the observation interval".into(),
+                    )
+                    .into());
+                }
+                x += velocity * span;
+                remaining = remaining - span;
+                flight = flight - span;
+            }
+            Ok(x)
+        })
+        .map(Some)
     }
 
-    fn displacement(&self, duration: T, _time_step: T) -> XResult<T> {
-        check_duration_time_step(duration, _time_step)?;
+    fn simulate(&self, duration: T, time_step: T) -> XResult<(Vec<T>, Vec<T>)> {
+        super::path(self, duration, time_step)
+    }
 
-        let mut num_step = duration.ceil().to_usize().unwrap();
-        let (t, x) = loop {
-            let (t, x) = simulate_levy_walk_with_step(
-                self.alpha,
-                self.velocity,
-                num_step,
-                self.start_position,
-            )?;
-            if t.last().is_none() {
-                return Err(SimulationError::Unknown.into());
+    fn displacement(&self, duration: T, time_step: T) -> XResult<T> {
+        crate::check_duration_time_step(duration, time_step)?;
+        let mut next = flights(self.alpha, self.velocity)?;
+        let mut elapsed = T::zero();
+        let mut dx = T::zero();
+        while elapsed < duration {
+            let (wait, v) = next()?;
+            let end = (elapsed + wait).min(duration);
+            if end <= elapsed {
+                return Err(
+                    SimulationError::InvalidTimeStep("flight time cannot advance".into()).into(),
+                );
             }
-            let end_time = *t.last().unwrap();
-            if end_time >= duration {
-                break (t, x);
-            }
-            num_step *= 2;
-        };
-        let index = t.iter().position(|&time| time >= duration).unwrap();
-        let index_x = unsafe { *x.get_unchecked(index) };
-        let index_t = unsafe { *t.get_unchecked(index) };
-        let index_x_pre = unsafe { *x.get_unchecked(index - 1) };
-        let index_t_pre = unsafe { *t.get_unchecked(index - 1) };
-        let last_x = if index_t > duration {
-            let direction = if index_x >= index_x_pre {
-                self.velocity
-            } else {
-                -self.velocity
-            };
-            index_x_pre + (duration - index_t_pre) * direction
-        } else {
-            index_x
-        };
-        Ok(last_x - self.start_position)
+            dx += v * (end - elapsed);
+            elapsed = end;
+        }
+        Ok(dx)
     }
 }
 
@@ -204,53 +244,29 @@ pub fn simulate_levy_walk_with_step<T: FloatExt + SampleUniform>(
 where
     Exp1: Distribution<T>,
 {
-    let waiting_times = if alpha == T::one() {
-        exponential::standard_rands(num_step)
-    } else {
-        stable::skew_rands(alpha, num_step)?
-    };
-    let directions = if num_step < PAR_THRESHOLD {
-        let mut rng = Xoshiro256PlusPlus::from_rng(&mut rand::rng());
-        (0..num_step)
-            .map(|_| {
-                if rng.random_bool(0.5) {
-                    velocity
-                } else {
-                    -velocity
-                }
-            })
-            .collect::<Vec<_>>()
-    } else {
-        (0..num_step)
-            .into_par_iter()
-            .map_init(
-                || Xoshiro256PlusPlus::from_rng(&mut rand::rng()),
-                |r, _| {
-                    if r.random_bool(0.5) {
-                        velocity
-                    } else {
-                        -velocity
-                    }
-                },
-            )
-            .collect::<Vec<_>>()
-    };
-    let jump_lengths = if waiting_times.len() < PAR_THRESHOLD {
-        waiting_times
-            .iter()
-            .zip(directions)
-            .map(|(&waiting_time, direction)| waiting_time * direction)
-            .collect::<Vec<_>>()
-    } else {
-        waiting_times
-            .par_iter()
-            .zip(directions)
-            .map(|(&waiting_time, direction)| waiting_time * direction)
-            .collect::<Vec<_>>()
-    };
-    let t = cumsum(T::zero(), &waiting_times);
-    let x = cumsum(start_position, &jump_lengths);
-    Ok((t, x))
+    LevyWalk::new(alpha, velocity, start_position)?;
+    if num_step == 0 {
+        return Err(SimulationError::InvalidParameters("num_step must be positive".into()).into());
+    }
+    let mut next = flights(alpha, velocity)?;
+    let mut times = vec![T::zero()];
+    let mut positions = vec![start_position];
+    let mut t = T::zero();
+    let mut x = start_position;
+    for _ in 0..num_step {
+        let (wait, v) = next()?;
+        let end = t + wait;
+        if !end.is_finite() || end <= t {
+            return Err(
+                SimulationError::InvalidTimeStep("flight time cannot advance".into()).into(),
+            );
+        }
+        x += v * wait;
+        t = end;
+        times.push(t);
+        positions.push(x);
+    }
+    Ok((times, positions))
 }
 
 /// Simulate the Lévy walk with duration
@@ -278,38 +294,27 @@ pub fn simulate_levy_walk_with_duration<T: FloatExt + SampleUniform>(
 where
     Exp1: Distribution<T>,
 {
-    check_duration_time_step(duration, duration / T::from(2).unwrap())?;
-
-    let mut num_step = duration.ceil().to_usize().unwrap();
-    let (t, x) = loop {
-        let (t, x) = simulate_levy_walk_with_step(alpha, velocity, num_step, start_position)?;
-        if t.last().is_none() {
-            return Err(SimulationError::Unknown.into());
+    LevyWalk::new(alpha, velocity, start_position)?;
+    check_horizon(duration)?;
+    let mut next = flights(alpha, velocity)?;
+    let mut times = vec![T::zero()];
+    let mut positions = vec![start_position];
+    let mut t = T::zero();
+    let mut x = start_position;
+    while t < duration {
+        let (wait, v) = next()?;
+        let end = (t + wait).min(duration);
+        if end <= t {
+            return Err(
+                SimulationError::InvalidTimeStep("flight time cannot advance".into()).into(),
+            );
         }
-        let end_time = *t.last().unwrap();
-        if end_time >= duration {
-            break (t, x);
-        }
-        num_step *= 2;
-    };
-    let index = t.iter().position(|&time| time >= duration).unwrap();
-    let mut t_ = vec![T::zero(); index + 1];
-    let mut x_ = vec![T::zero(); index + 1];
-    t_[..index].copy_from_slice(&t[..index]);
-    x_[..index].copy_from_slice(&x[..index]);
-    if t[index] > duration {
-        t_[index] = duration;
-        let direction = if x[index] >= x[index - 1] {
-            velocity
-        } else {
-            -velocity
-        };
-        x_[index] = x[index - 1] + (duration - t[index - 1]) * direction;
-    } else {
-        t_[index] = t[index];
-        x_[index] = x[index];
+        x += v * (end - t);
+        t = end;
+        times.push(t);
+        positions.push(x);
     }
-    Ok((t_, x_))
+    Ok((times, positions))
 }
 
 #[cfg(test)]

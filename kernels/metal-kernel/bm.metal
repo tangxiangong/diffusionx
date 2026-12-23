@@ -55,38 +55,14 @@ inline void simulate(device float* t, device float* x, float start_position,
     x[num_steps] = current_x;
 }
 
-/**
- * @brief Simulates the end position of Brownian motion for a single particle
- *
- * @param start_position Initial position of the particle
- * @param diffusivity Diffusion coefficient (D) controlling the rate of diffusion
- * @param duration Total simulation time
- * @param time_step Time step size for the simulation
- * @param seed Random seed
- * @param idx Index of the particle
- * @return End position of the particle
- */
-inline float end(float start_position, float diffusivity, float duration,
-                    float time_step, ulong seed, uint idx) {
-    float current_x = start_position;
-
-    float sigma = sqrt(2.0f * diffusivity * time_step);
-    uint num_steps = uint(ceil(duration / time_step));
-
+// The Brownian displacement over the full duration is Gaussian.
+inline float displacement(float diffusivity, float duration, ulong seed, uint idx) {
     PhiloxState state = philox_init(seed, idx);
+    return sqrt(2.0f * diffusivity * duration) * philox_normal(state);
+}
 
-    float xi;
-
-    for (uint i = 0; i < num_steps - 1; ++i) {
-        xi = philox_normal(state);
-        current_x += xi * sigma;
-    }
-
-    float last_step = duration - float(num_steps - 1) * time_step;
-    xi = philox_normal(state);
-    current_x += xi * sqrt(2.0f * diffusivity * last_step);
-
-    return current_x;
+inline float end(float start_position, float diffusivity, float duration, ulong seed, uint idx) {
+    return start_position + displacement(diffusivity, duration, seed, idx);
 }
 
 /**
@@ -99,7 +75,6 @@ inline float end(float start_position, float diffusivity, float duration,
  * @param start_position Initial position for all particles
  * @param diffusivity Diffusion coefficient (D) controlling the rate of diffusion
  * @param duration Total simulation time
- * @param time_step Time step size for the simulation
  * @param particles Number of particles to simulate
  * @param seed Random seed
  */
@@ -107,9 +82,8 @@ kernel void mean(device atomic_float* out [[buffer(0)]],
                     constant float& start_position [[buffer(1)]],
                     constant float& diffusivity [[buffer(2)]],
                     constant float& duration [[buffer(3)]],
-                    constant float& time_step [[buffer(4)]],
-                    constant uint& particles [[buffer(5)]],
-                    constant ulong& seed [[buffer(6)]],
+                    constant uint& particles [[buffer(4)]],
+                    constant ulong& seed [[buffer(5)]],
                     uint tid [[thread_position_in_threadgroup]],
                     uint tg_size [[threads_per_threadgroup]],
                     uint idx [[thread_position_in_grid]],
@@ -118,7 +92,7 @@ kernel void mean(device atomic_float* out [[buffer(0)]],
     float val = 0.0f;
 
     if (idx < particles) {
-        val = end(start_position, diffusivity, duration, time_step, seed, idx);
+        val = end(start_position, diffusivity, duration, seed, idx);
     }
 
     float block_sum = threadgroup_reduce_sum(val, simd_sums, tid, tg_size);
@@ -135,12 +109,10 @@ kernel void mean(device atomic_float* out [[buffer(0)]],
  * their mean squared displacement at the end of the simulation.
  */
 kernel void msd(device atomic_float* out [[buffer(0)]],
-                   constant float& start_position [[buffer(1)]],
-                   constant float& diffusivity [[buffer(2)]],
-                   constant float& duration [[buffer(3)]],
-                   constant float& time_step [[buffer(4)]],
-                   constant uint& particles [[buffer(5)]],
-                   constant ulong& seed [[buffer(6)]],
+                   constant float& diffusivity [[buffer(1)]],
+                   constant float& duration [[buffer(2)]],
+                   constant uint& particles [[buffer(3)]],
+                   constant ulong& seed [[buffer(4)]],
                    uint tid [[thread_position_in_threadgroup]],
                    uint tg_size [[threads_per_threadgroup]],
                    uint idx [[thread_position_in_grid]],
@@ -149,8 +121,8 @@ kernel void msd(device atomic_float* out [[buffer(0)]],
     float val = 0.0f;
 
     if (idx < particles) {
-        float end_position = end(0.0f, diffusivity, duration, time_step, seed, idx);
-        val = (end_position - start_position) * (end_position - start_position);
+        float delta = displacement(diffusivity, duration, seed, idx);
+        val = delta * delta;
     }
 
     float block_sum = threadgroup_reduce_sum(val, simd_sums, tid, tg_size);
@@ -172,9 +144,8 @@ kernel void raw_moment(device atomic_float* out [[buffer(0)]],
                           constant float& diffusivity [[buffer(2)]],
                           constant int& order [[buffer(3)]],
                           constant float& duration [[buffer(4)]],
-                          constant float& time_step [[buffer(5)]],
-                          constant uint& particles [[buffer(6)]],
-                          constant ulong& seed [[buffer(7)]],
+                          constant uint& particles [[buffer(5)]],
+                          constant ulong& seed [[buffer(6)]],
                           uint tid [[thread_position_in_threadgroup]],
                           uint tg_size [[threads_per_threadgroup]],
                           uint idx [[thread_position_in_grid]],
@@ -183,7 +154,7 @@ kernel void raw_moment(device atomic_float* out [[buffer(0)]],
     float val = 0.0f;
 
     if (idx < particles) {
-        float end_position = end(start_position, diffusivity, duration, time_step, seed, idx);
+        float end_position = end(start_position, diffusivity, duration, seed, idx);
         val = powi(end_position, order);
     }
 
@@ -207,9 +178,8 @@ kernel void central_moment(device atomic_float* out [[buffer(0)]],
                               constant float& start_position [[buffer(3)]],
                               constant float& diffusivity [[buffer(4)]],
                               constant float& duration [[buffer(5)]],
-                              constant float& time_step [[buffer(6)]],
-                              constant uint& particles [[buffer(7)]],
-                              constant ulong& seed [[buffer(8)]],
+                              constant uint& particles [[buffer(6)]],
+                              constant ulong& seed [[buffer(7)]],
                               uint tid [[thread_position_in_threadgroup]],
                               uint tg_size [[threads_per_threadgroup]],
                               uint idx [[thread_position_in_grid]],
@@ -218,7 +188,7 @@ kernel void central_moment(device atomic_float* out [[buffer(0)]],
     float val = 0.0f;
 
     if (idx < particles) {
-        float end_position = end(start_position, diffusivity, duration, time_step, seed, idx);
+        float end_position = end(start_position, diffusivity, duration, seed, idx);
         val = powi(end_position - mean, order);
     }
 
@@ -241,9 +211,8 @@ kernel void frac_raw_moment(device atomic_float* out [[buffer(0)]],
                                constant float& diffusivity [[buffer(2)]],
                                constant float& order [[buffer(3)]],
                                constant float& duration [[buffer(4)]],
-                               constant float& time_step [[buffer(5)]],
-                               constant uint& particles [[buffer(6)]],
-                               constant ulong& seed [[buffer(7)]],
+                               constant uint& particles [[buffer(5)]],
+                               constant ulong& seed [[buffer(6)]],
                                uint tid [[thread_position_in_threadgroup]],
                                uint tg_size [[threads_per_threadgroup]],
                                uint idx [[thread_position_in_grid]],
@@ -252,7 +221,7 @@ kernel void frac_raw_moment(device atomic_float* out [[buffer(0)]],
     float val = 0.0f;
 
     if (idx < particles) {
-        float end_position = end(start_position, diffusivity, duration, time_step, seed, idx);
+        float end_position = end(start_position, diffusivity, duration, seed, idx);
         val = pow(abs(end_position), order);
     }
 
@@ -276,9 +245,8 @@ kernel void frac_central_moment(device atomic_float* out [[buffer(0)]],
                                    constant float& start_position [[buffer(3)]],
                                    constant float& diffusivity [[buffer(4)]],
                                    constant float& duration [[buffer(5)]],
-                                   constant float& time_step [[buffer(6)]],
-                                   constant uint& particles [[buffer(7)]],
-                                   constant ulong& seed [[buffer(8)]],
+                                   constant uint& particles [[buffer(6)]],
+                                   constant ulong& seed [[buffer(7)]],
                                    uint tid [[thread_position_in_threadgroup]],
                                    uint tg_size [[threads_per_threadgroup]],
                                    uint idx [[thread_position_in_grid]],
@@ -287,7 +255,7 @@ kernel void frac_central_moment(device atomic_float* out [[buffer(0)]],
     float val = 0.0f;
 
     if (idx < particles) {
-        float end_position = end(start_position, diffusivity, duration, time_step, seed, idx);
+        float end_position = end(start_position, diffusivity, duration, seed, idx);
         val = pow(abs(end_position - mean), order);
     }
 

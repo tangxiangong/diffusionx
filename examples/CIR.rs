@@ -1,6 +1,6 @@
 #[cfg(feature = "io")]
 use diffusionx::utils::write_csv;
-use diffusionx::{FloatExt, XError, XResult, random::normal, simulation::prelude::*};
+use diffusionx::{FloatExt, XError, XResult, simulation::prelude::*};
 use rand_distr::{Distribution, StandardNormal};
 
 /// Cox-Ingersoll-Ross (CIR) process
@@ -20,11 +20,28 @@ struct CIR<T: FloatExt = f64> {
 }
 
 impl<T: FloatExt> CIR<T> {
+    fn advance(&self, x: T, dt: T, noise: T) -> T {
+        let drift = self.kappa * (self.theta - x);
+        let diffusivity = self.sigma * dt.sqrt() * x.sqrt();
+        (x + (drift * dt + diffusivity * noise)).max(T::zero())
+    }
+
     fn new(kappa: T, theta: T, sigma: T, init: T) -> XResult<Self>
     where
         T: std::fmt::Debug,
     {
-        if kappa <= T::zero() {
+        if !init.is_finite()
+            || init < T::zero()
+            || !sigma.is_finite()
+            || sigma < T::zero()
+            || !theta.is_finite()
+            || theta < T::zero()
+        {
+            return Err(XError::InvalidParameters(
+                "CIR requires finite nonnegative initial value, mean and volatility".into(),
+            ));
+        }
+        if !kappa.is_finite() || kappa <= T::zero() {
             return Err(XError::InvalidParameters(format!(
                 "The parameter `kappa` must be positive, but got {kappa:?}"
             )));
@@ -42,112 +59,34 @@ impl<T: FloatExt> ContinuousProcess<T> for CIR<T>
 where
     StandardNormal: Distribution<T>,
 {
+    fn process_kind(&self) -> ProcessKind {
+        ProcessKind::Markov
+    }
+
     fn start(&self) -> T {
         self.init
     }
 
+    fn stepper(&self, duration: T, step: T, _domain: (T, T)) -> XResult<Option<Stepper<'_, T>>> {
+        let mut rng = rand::rng();
+        grid_stepper(self.init, duration, step, move |x, _, dt| {
+            Ok(self.advance(x, dt, StandardNormal.sample(&mut rng)))
+        })
+        .map(Some)
+    }
+
     fn simulate(&self, duration: T, time_step: T) -> XResult<(Vec<T>, Vec<T>)> {
-        if duration <= T::zero() {
-            return Err(XError::InvalidParameters(format!(
-                "The `duration` must be positive, got {duration:?}"
-            )));
-        }
-        if time_step <= T::zero() {
-            return Err(XError::InvalidParameters(format!(
-                "The `time_step` must be positive, got `{time_step:?}`"
-            )));
-        }
-        if duration < time_step {
-            return Err(XError::InvalidParameters(format!(
-                "The `duration` must be larger than `time_step`, got duration: {duration:?}, time_step: {time_step:?}"
-            )));
-        }
-
-        let num_steps = ((duration / time_step).ceil()).to_usize().unwrap();
-
-        let mut t = Vec::with_capacity(num_steps + 1);
-        let mut x = Vec::with_capacity(num_steps + 1);
-
-        let noises = normal::standard_rands::<T>(num_steps - 1);
-
-        let mut current_t = T::zero();
-        let mut current_x = self.init.max(T::zero());
-
-        t.push(current_t);
-        x.push(current_x);
-
-        let mut drift;
-        let mut diffusivity;
-        let mut scale = self.sigma * time_step.sqrt();
-
-        for xi in noises {
-            drift = self.kappa * (self.theta - current_x);
-            diffusivity = scale * current_x.sqrt();
-            current_x += drift * time_step + diffusivity * xi;
-            current_x = current_x.max(T::zero());
-            current_t += time_step;
-
-            t.push(current_t);
-            x.push(current_x);
-        }
-
-        let last_step = duration - current_t;
-        scale = self.sigma * last_step.sqrt();
-        drift = self.kappa * (self.theta - current_x);
-        diffusivity = scale * current_x.sqrt();
-        current_x += drift * last_step + diffusivity * normal::standard_rand::<T>();
-        current_x = current_x.max(T::zero());
-
-        t.push(duration);
-        x.push(current_x);
-
-        Ok((t, x))
+        self.stepper(duration, time_step, (T::zero(), T::infinity()))?
+            .ok_or(diffusionx::SimulationError::Unknown)?
+            .collect()
     }
 
     fn displacement(&self, duration: T, time_step: T) -> XResult<T> {
-        if duration <= T::zero() {
-            return Err(XError::InvalidParameters(format!(
-                "The `duration` must be positive, got {duration:?}"
-            )));
-        }
-        if time_step <= T::zero() {
-            return Err(XError::InvalidParameters(format!(
-                "The `time_step` must be positive, got `{time_step:?}`"
-            )));
-        }
-        if duration < time_step {
-            return Err(XError::InvalidParameters(format!(
-                "The `duration` must be larger than `time_step`, got duration: {duration:?}, time_step: {time_step:?}"
-            )));
-        }
-
-        let num_steps = ((duration / time_step).ceil()).to_usize().unwrap();
-
-        let noises = normal::standard_rands::<T>(num_steps - 1);
-
-        let mut current_t = T::zero();
-        let mut current_x = self.init.max(T::zero());
-
-        let mut drift;
-        let mut diffusivity;
-        let mut scale = self.sigma * time_step.sqrt();
-
-        for xi in noises {
-            drift = self.kappa * (self.theta - current_x);
-            diffusivity = scale * current_x.sqrt();
-            current_x += drift * time_step + diffusivity * xi;
-            current_x = current_x.max(T::zero());
-            current_t += time_step;
-        }
-
-        let last_step = duration - current_t;
-        scale = self.sigma * last_step.sqrt();
-        drift = self.kappa * (self.theta - current_x);
-        diffusivity = scale * current_x.sqrt();
-        current_x += drift * last_step + diffusivity * normal::standard_rand::<T>();
-        current_x = current_x.max(T::zero());
-
-        Ok(current_x - self.init)
+        let end = self
+            .stepper(duration, time_step, (T::zero(), T::infinity()))?
+            .ok_or(diffusionx::SimulationError::Unknown)?
+            .try_fold(self.init, |_, sample| sample.map(|(_, x)| x))?;
+        Ok(end - self.init)
     }
 }
 

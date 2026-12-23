@@ -35,13 +35,13 @@ impl<T: FloatExt> Gamma<T> {
     /// let gamma = Gamma::new(0.5, 1.0).unwrap();
     /// ```
     pub fn new(shape: T, rate: T) -> XResult<Self> {
-        if shape <= T::zero() {
+        if !shape.is_finite() || shape <= T::zero() {
             return Err(SimulationError::InvalidParameters(format!(
                 "The `shape` must be positive, got {shape:?}"
             ))
             .into());
         }
-        if rate <= T::zero() {
+        if !rate.is_finite() || rate <= T::zero() {
             return Err(SimulationError::InvalidParameters(format!(
                 "The `rate` must be positive, got {rate:?}"
             ))
@@ -67,8 +67,36 @@ where
     Exp1: Distribution<T>,
     Open01: Distribution<T>,
 {
+    fn process_kind(&self) -> ProcessKind {
+        ProcessKind::Levy
+    }
+
     fn start(&self) -> T {
         T::zero()
+    }
+
+    fn stepper(
+        &self,
+        duration: T,
+        time_step: T,
+        _domain: (T, T),
+    ) -> XResult<Option<Stepper<'_, T>>> {
+        let scale = T::one() / self.rate;
+        let mut rng = rand::rng();
+        let law = move |dt| {
+            rand_distr::Gamma::new(self.shape * dt, scale)
+                .map_err(|e| SimulationError::InvalidParameters(e.to_string()))
+        };
+        let distribution = law(time_step)?;
+        grid_stepper(self.start(), duration, time_step, move |x, _, dt| {
+            let jump = if dt == time_step {
+                distribution.sample(&mut rng)
+            } else {
+                law(dt)?.sample(&mut rng)
+            };
+            Ok(x + jump)
+        })
+        .map(Some)
     }
 
     fn simulate(&self, duration: T, time_step: T) -> XResult<(Vec<T>, Vec<T>)> {
@@ -114,35 +142,7 @@ where
     Exp1: Distribution<T>,
     Open01: Distribution<T>,
 {
-    check_duration_time_step(duration, time_step)?;
-
-    let num_steps = (duration / time_step).ceil().to_usize().unwrap();
-
-    let scale = T::one() / rate;
-    let noise = gamma::rands(shape * time_step, scale, num_steps - 1)?;
-
-    let mut t = Vec::with_capacity(num_steps + 1);
-    let mut x = Vec::with_capacity(num_steps + 1);
-
-    t.push(T::zero());
-    x.push(T::zero());
-
-    let mut current_x = T::zero();
-    let mut current_t = T::zero();
-    for xi in noise {
-        current_t += time_step;
-        t.push(current_t);
-        current_x += xi;
-        x.push(current_x);
-    }
-
-    let last_step = duration - current_t;
-    let xi = gamma::rand(shape * last_step, scale)?;
-    current_x += xi;
-    x.push(current_x);
-    t.push(duration);
-
-    Ok((t, x))
+    super::path(&Gamma::new(shape, rate)?, duration, time_step)
 }
 
 #[cfg(test)]

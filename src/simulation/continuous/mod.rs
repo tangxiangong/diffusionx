@@ -62,3 +62,39 @@ pub use levy_walk::*;
 
 pub mod bng;
 pub use bng::*;
+
+use crate::{
+    FloatExt, SimulationError, XResult,
+    simulation::basic::{ContinuousProcess, Stepper},
+};
+
+// These helpers are only for built-ins whose transition kernel is the stepper.
+// Do not use the generic full-path fallback here: that would recurse into simulate.
+fn steps<T: FloatExt>(
+    process: &impl ContinuousProcess<T>,
+    duration: T,
+    step: T,
+) -> XResult<Stepper<'_, T>> {
+    process
+        .stepper(duration, step, (T::neg_infinity(), T::infinity()))?
+        .ok_or_else(|| SimulationError::Unknown.into())
+}
+
+fn path<T: FloatExt>(
+    process: &impl ContinuousProcess<T>,
+    duration: T,
+    step: T,
+) -> XResult<(Vec<T>, Vec<T>)> {
+    steps(process, duration, step)?.collect()
+}
+
+fn displacement<T: FloatExt>(
+    process: &impl ContinuousProcess<T>,
+    duration: T,
+    step: T,
+) -> XResult<T> {
+    let start = process.start();
+    let end =
+        steps(process, duration, step)?.try_fold(start, |_, sample| sample.map(|(_, x)| x))?;
+    Ok(end - start)
+}

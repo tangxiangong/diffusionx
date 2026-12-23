@@ -27,11 +27,11 @@ kernel void randexp(device float* out [[buffer(0)]],
  * @brief Sample from standard stable distribution when α = 1
  */
 inline float sample_standard_alpha_one(float alpha, float beta, thread PhiloxState& state) {
-    float v = philox_uniform(state) * M_PI_F - M_PI_2_F;
-    float w = -log(philox_uniform(state));
+    float v = clamp(philox_uniform(state), 0x1p-24f, 0x1.fffffep-1f) * M_PI_F - M_PI_2_F;
+    float w = -log(min(philox_uniform(state), 0x1.fffffep-1f));
     float half_pi_plus_beta_v = M_PI_2_F + beta * v;
     float c1 = half_pi_plus_beta_v * tan(v);
-    float c2 = (M_PI_2_F * w * cos(v)) / log(half_pi_plus_beta_v) * beta;
+    float c2 = log((M_PI_2_F * w * cos(v)) / half_pi_plus_beta_v) * beta;
     return (c1 - c2) * M_2_PI_F;
 }
 
@@ -41,11 +41,11 @@ inline float sample_standard_alpha_one(float alpha, float beta, thread PhiloxSta
 inline float sample_standard_alpha_with_constants(
     float alpha, float inv_alpha, float one_minus_alpha_div_alpha,
     float b, float s, thread PhiloxState& state) {
-    float v = philox_uniform(state) * M_PI_F - M_PI_2_F;
-    float w = -log(philox_uniform(state));
+    float v = clamp(philox_uniform(state), 0x1p-24f, 0x1.fffffep-1f) * M_PI_F - M_PI_2_F;
+    float w = -log(min(philox_uniform(state), 0x1.fffffep-1f));
     float v_plus_b = v + b;
     float cos_v = cos(v);
-    float c1 = alpha * sin(v_plus_b) / pow(cos_v, inv_alpha);
+    float c1 = sin(alpha * v_plus_b) / pow(cos_v, inv_alpha);
     float c2 = pow(cos(v - alpha * v_plus_b) / w, one_minus_alpha_div_alpha);
     return s * c1 * c2;
 }
@@ -66,7 +66,7 @@ kernel void standard_stable_rand(device float* out [[buffer(0)]],
     if (idx < len) {
         PhiloxState state = philox_init(seed, idx);
         float r;
-        if (abs(alpha - 1.0f) < 1e-3f) {
+        if (alpha == 1.0f) {
             r = sample_standard_alpha_one(alpha, beta, state);
         } else {
             r = sample_standard_alpha_with_constants(

@@ -1,5 +1,6 @@
 //! Continuous-time random walk simulation.
 
+use super::EventProcess;
 use crate::{
     SimulationError, XResult,
     random::{exponential, normal, stable},
@@ -20,10 +21,11 @@ use rand_distr::{Distribution, Exp1, StandardNormal, uniform::SampleUniform};
 /// where \(J_i\) are jump lengths and \(N(t)\) is the number of jumps completed
 /// by time \(t\).
 ///
-/// The waiting times between jumps typically follow a distribution with heavy tails, often
-/// characterized by a power-law. When the waiting time distribution has infinite mean,
-/// the resulting process exhibits subdiffusive behavior, with mean squared displacement
-/// growing sublinearly with time:
+/// Waits are positive unit-scale S1 stable for `0 < alpha < 1`, and exponential
+/// with unit rate for `alpha = 1`. Independent jumps are symmetric unit-scale
+/// S1 stable for `0 < beta < 2`, and standard normal for `beta = 2`.
+/// In the finite-variance case (`beta = 2`), heavy-tailed waits give
+/// sublinear growth of the mean squared displacement.
 ///
 /// $$\left\langle X^2(t)\right\rangle \sim t^\alpha,\qquad 0 < \alpha < 1.$$
 ///
@@ -66,13 +68,13 @@ impl<T: FloatExt> CTRW<T> {
     /// let ctrw = CTRW::new(0.5, 1.0, 0.0).unwrap();
     /// ```
     pub fn new(alpha: T, beta: T, start_position: T) -> XResult<Self> {
-        if alpha <= T::zero() || alpha > T::one() {
+        if !alpha.is_finite() || alpha <= T::zero() || alpha > T::one() {
             return Err(SimulationError::InvalidParameters(format!(
                 "The `alpha` must be between 0 and 1, got {alpha:?}"
             ))
             .into());
         }
-        if beta <= T::zero() || beta > T::from(2).unwrap() {
+        if !beta.is_finite() || beta <= T::zero() || beta > T::from(2).unwrap() {
             return Err(SimulationError::InvalidParameters(format!(
                 "The `beta` must be between 0 and 2, got {beta:?}"
             ))
@@ -101,26 +103,61 @@ impl<T: FloatExt> CTRW<T> {
     }
 }
 
+impl<T: FloatExt + SampleUniform> EventProcess<T, T> for CTRW<T>
+where
+    Exp1: Distribution<T>,
+    StandardNormal: Distribution<T>,
+{
+    fn next_event(&self, _state: T, rng: &mut rand::rngs::ThreadRng) -> XResult<(T, T)> {
+        let wait = if self.process_kind() == ProcessKind::Levy {
+            Exp1.sample(rng)
+        } else {
+            stable::StandardSkewStable::new(self.alpha)?.sample(rng)
+        };
+        let jump = if self.beta == T::from(2).unwrap() {
+            StandardNormal.sample(rng)
+        } else {
+            stable::SymmetricStandardStable::new(self.beta)?.sample(rng)
+        };
+        Ok((wait, jump))
+    }
+}
+
 impl<T: FloatExt + SampleUniform> PointProcess<T> for CTRW<T>
 where
     Exp1: Distribution<T>,
     StandardNormal: Distribution<T>,
 {
+    fn process_kind(&self) -> ProcessKind {
+        if self.alpha == T::one() {
+            ProcessKind::Levy
+        } else {
+            ProcessKind::Renewal
+        }
+    }
+
     fn start(&self) -> T {
         self.start_position
+    }
+
+    fn simulate_with_duration(&self, duration: T) -> XResult<(Vec<T>, Vec<T>)> {
+        self.path(duration)
+    }
+
+    fn event_stepper(&self, duration: T) -> XResult<Option<Stepper<'_, T, T>>> {
+        self.events(duration).map(Some)
     }
 
     /// Simulate the continuous-time random walk for a fixed number of jumps.
     ///
     /// # Arguments
     ///
-    /// * `duration` - The duration of the simulation.
-    /// * `time_step` - The time step of the simulation.
+    /// * `num_step` - The number of jumps.
     ///
     /// # Example
     ///
     /// ```rust
-    /// use diffusionx::simulation::point::CTRW;
+    /// use diffusionx::simulation::{point::CTRW, prelude::PointProcess};
     ///
     /// let ctrw = CTRW::new(0.5, 1.0, 0.0).unwrap();
     /// let (t, x) = ctrw.simulate_with_step(1000).unwrap();
@@ -156,13 +193,13 @@ where
     Exp1: Distribution<T>,
     StandardNormal: Distribution<T>,
 {
-    if alpha <= T::zero() || alpha > T::one() {
+    if !alpha.is_finite() || alpha <= T::zero() || alpha > T::one() {
         return Err(SimulationError::InvalidParameters(format!(
             "The `alpha` must be between 0 and 1, got {alpha:?}"
         ))
         .into());
     }
-    if beta <= T::zero() || beta > T::from(2).unwrap() {
+    if !beta.is_finite() || beta <= T::zero() || beta > T::from(2).unwrap() {
         return Err(SimulationError::InvalidParameters(format!(
             "The `beta` must be between 0 and 2, got {beta:?}"
         ))
@@ -211,38 +248,7 @@ pub fn simulate_ctrw_with_duration(
     duration: f64,
     start_position: f64,
 ) -> XResult<(Vec<f64>, Vec<f64>)> {
-    if duration <= 0.0 {
-        return Err(SimulationError::InvalidParameters(format!(
-            "The `duration` must be positive, got `{duration}`"
-        ))
-        .into());
-    }
-    let mut num_step = duration.ceil() as usize;
-    let (t, x) = loop {
-        let (t, x) = simulate_ctrw_with_step(alpha, beta, num_step, start_position)?;
-        if t.last().is_none() {
-            return Err(SimulationError::Unknown.into());
-        }
-        let end_time = *t.last().unwrap();
-        if end_time >= duration {
-            break (t, x);
-        }
-        num_step *= 2;
-    };
-    let index = t.iter().position(|&time| time >= duration).unwrap();
-    let mut t_ = vec![0.0; index + 1];
-    let mut x_ = vec![0.0; index + 1];
-    t_[..index].copy_from_slice(&t[..index]);
-    x_[..index].copy_from_slice(&x[..index]);
-    if t[index] > duration {
-        t_[index] = duration;
-        x_[index] = x_[index - 1];
-    } else {
-        t_[index] = t[index];
-        x_[index] = x[index];
-    }
-
-    Ok((t_, x_))
+    CTRW::new(alpha, beta, start_position)?.simulate_with_duration(duration)
 }
 
 #[cfg(test)]

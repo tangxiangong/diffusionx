@@ -1,7 +1,71 @@
 use crate::{
     FloatExt, SimulationError, XResult,
-    simulation::prelude::{FirstPassageTime, Moment, OccupationTime, TAMSD},
+    simulation::prelude::{Moment, OccupationTime, ProcessKind, TAMSD},
 };
+
+/// One trajectory yielding finite (time, state) observations or sampling errors.
+/// Times increase strictly from zero and include the exact horizon unless
+/// sampling fails or an exit occurs first. FPT stops at the first error or exit.
+pub type Stepper<'a, T, X = T> = Box<dyn Iterator<Item = XResult<(T, X)>> + 'a>;
+
+/// Build a grid sampler from an initial position, horizon, nominal step and
+/// transition function. The transition receives (position, absolute time, actual
+/// step length) and returns the next position or an error. The final step is
+/// shortened to the horizon. Invalid grids, non-finite states and non-advancing
+/// times return errors. The iterator stops after the first error.
+pub fn grid_stepper<'a, T: FloatExt + 'a>(
+    initial: T,
+    duration: T,
+    step: T,
+    advance: impl FnMut(T, T, T) -> XResult<T> + 'a,
+) -> XResult<Stepper<'a, T>> {
+    crate::check_duration_time_step(duration, step)?;
+    indexed_stepper(initial, duration, move |i| i * step, advance)
+}
+
+// The caller validates the horizon and spacing. A custom time map lets
+// equal-spaced correlated noise pin its last observation to the horizon.
+pub(crate) fn indexed_stepper<'a, T: FloatExt + 'a>(
+    initial: T,
+    duration: T,
+    time_at: impl Fn(T) -> T + 'a,
+    mut advance: impl FnMut(T, T, T) -> XResult<T> + 'a,
+) -> XResult<Stepper<'a, T>> {
+    if !initial.is_finite() {
+        return Err(SimulationError::InvalidParameters("non-finite initial state".into()).into());
+    }
+    let first = std::iter::once(Ok((T::zero(), initial)));
+    let mut state = Some((T::zero(), initial, 0usize));
+    let rest = std::iter::from_fn(move || {
+        let (t, x, index) = state.take()?;
+        if t >= duration {
+            return None;
+        }
+        let Some(i) = index.checked_add(1) else {
+            return Some(Err(SimulationError::InvalidTimeStep(
+                "step index overflow".into(),
+            )
+            .into()));
+        };
+        let next = time_at(T::from(i).unwrap()).min(duration);
+        if next <= t {
+            return Some(Err(SimulationError::InvalidParameters(
+                "time grid cannot advance".into(),
+            )
+            .into()));
+        }
+        Some(advance(x, t, next - t).and_then(|value| {
+            if !value.is_finite() {
+                return Err(
+                    SimulationError::InvalidParameters("non-finite process state".into()).into(),
+                );
+            }
+            state = Some((next, value, i));
+            Ok((next, value))
+        }))
+    });
+    Ok(Box::new(first.chain(rest)))
+}
 
 /// Common interface for continuous-time stochastic processes.
 ///
@@ -14,6 +78,33 @@ use crate::{
 ///
 /// $$\Delta X(T) = X(T) - X(0).$$
 pub trait ContinuousProcess<T: FloatExt = f64>: Send + Sync {
+    /// Return the mathematical class for this process and its current parameters.
+    ///
+    /// Defaults to [`ProcessKind::Unknown`]. We recommend overriding this method
+    /// when the class is known so [`Self::fpt`] can select an appropriate algorithm
+    /// when [`Self::stepper`] returns `None`. In that case, `Unknown` scans one
+    /// complete trajectory. Classification must not sample or change the state.
+    fn process_kind(&self) -> ProcessKind {
+        ProcessKind::Unknown
+    }
+
+    /// Create an optional sample iterator for one trajectory.
+    ///
+    /// `duration` is the fixed horizon and `time_step` the nominal grid spacing.
+    /// `domain` bounds the required state range for inverse sampling. The caller
+    /// handles exit detection. Use [grid_stepper] for fixed-step transitions.
+    /// The final step may be shorter. Return a fresh iterator per path, `None`
+    /// to use the default algorithm for the process kind, or an initialization
+    /// error. The iterator must preserve all state needed for dependent increments.
+    fn stepper(
+        &self,
+        _duration: T,
+        _time_step: T,
+        _domain: (T, T),
+    ) -> XResult<Option<Stepper<'_, T>>> {
+        Ok(None)
+    }
+
     /// Simulate the continuous process
     ///
     /// # Arguments
@@ -147,19 +238,22 @@ pub trait ContinuousProcess<T: FloatExt = f64>: Send + Sync {
         traj.frac_central_moment(order, particles, time_step)
     }
 
-    /// Get the first passage time of the continuous process
+    /// Return the first observed exit from the open interval, including both time endpoints.
+    ///
+    /// A supplied [stepper](Self::stepper) advances one path until exit.
+    /// Without one, Lévy processes add independent displacements and other
+    /// processes scan one full path. Invalid inputs and sampling failures return errors.
     ///
     /// # Arguments
     ///
     /// * `domain` - The domain which the first passage time is interested in.
-    /// * `max_duration` - The maximum duration of the continuous process. If the process does not exit the domain before the maximum duration, the function returns None.
+    /// * `max_duration` - The maximum duration of the continuous process. If the process does not exit the domain by the maximum duration, the function returns None.
     /// * `time_step` - The time step of the simulation.
     fn fpt(&self, domain: (T, T), max_duration: T, time_step: T) -> XResult<Option<T>>
     where
         Self: Sized,
     {
-        let fpt = FirstPassageTime::new(self, domain)?;
-        fpt.simulate(max_duration, time_step)
+        super::FirstPassageTime::new(self, domain)?.simulate(max_duration, time_step)
     }
 
     /// Get the occupation time of the continuous process

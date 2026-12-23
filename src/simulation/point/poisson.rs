@@ -1,5 +1,6 @@
 //! Poisson process simulation
 
+use super::EventProcess;
 use crate::{
     RealExt, SimulationError, XResult, random::exponential, simulation::prelude::*, utils::cumsum,
 };
@@ -28,7 +29,7 @@ impl<T: FloatExt, X: RealExt> Poisson<T, X> {
     /// let poisson = Poisson::new(1.0).unwrap();
     /// ```
     pub fn new(lambda: T) -> XResult<Self> {
-        if lambda <= T::zero() {
+        if !lambda.is_finite() || lambda <= T::zero() {
             return Err(SimulationError::InvalidParameters(format!(
                 "The `lambda` must be greater than 0, but got {lambda:?}"
             ))
@@ -46,12 +47,36 @@ impl<T: FloatExt, X: RealExt> Poisson<T, X> {
     }
 }
 
+impl<T: FloatExt, X: RealExt> EventProcess<T, X> for Poisson<T, X>
+where
+    Exp1: Distribution<T>,
+{
+    fn next_event(&self, _state: X, rng: &mut rand::rngs::ThreadRng) -> XResult<(T, X)> {
+        Ok((
+            exponential::standard_rand_with_rng::<T, _>(rng) / self.lambda,
+            X::one(),
+        ))
+    }
+}
+
 impl<T: FloatExt, X: RealExt> PointProcess<T, X> for Poisson<T, X>
 where
     Exp1: Distribution<T>,
 {
+    fn process_kind(&self) -> ProcessKind {
+        ProcessKind::Levy
+    }
+
     fn start(&self) -> X {
         X::zero()
+    }
+
+    fn simulate_with_duration(&self, duration: T) -> XResult<(Vec<T>, Vec<X>)> {
+        self.path(duration)
+    }
+
+    fn event_stepper(&self, duration: T) -> XResult<Option<Stepper<'_, T, X>>> {
+        self.events(duration).map(Some)
     }
 
     /// Simulate the Poisson process with a given number of steps
@@ -94,7 +119,7 @@ pub fn simulate_poisson_with_step<T: FloatExt, X: RealExt>(
 where
     Exp1: Distribution<T>,
 {
-    if lambda <= T::zero() {
+    if !lambda.is_finite() || lambda <= T::zero() {
         return Err(SimulationError::InvalidParameters(format!(
             "The `lambda` must be greater than 0, got {lambda:?}"
         ))
@@ -109,8 +134,12 @@ where
     let durations = exponential::rands(lambda, num_step)?;
     let t = cumsum(T::zero(), &durations);
     let x = (0..=num_step)
-        .map(|i| X::from(i).unwrap())
-        .collect::<Vec<_>>();
+        .map(|i| {
+            X::from(i).ok_or_else(|| {
+                SimulationError::InvalidParameters("count exceeds state range".into())
+            })
+        })
+        .collect::<Result<Vec<_>, _>>()?;
     Ok((t, x))
 }
 

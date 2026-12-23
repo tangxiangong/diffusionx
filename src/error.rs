@@ -69,13 +69,13 @@ pub enum XError {
     #[error("Plotter Config Error: {0}")]
     BuilderError(String),
     /// Error for CUDA operations
-    #[cfg(feature = "cuda")]
+    #[cfg(any(feature = "cuda", feature = "cuda-oxide"))]
     #[error(transparent)]
     CUDAError(#[from] cudarc::driver::result::DriverError),
-    #[cfg(feature = "cuda")]
+    #[cfg(any(feature = "cuda", feature = "cuda-oxide"))]
     #[error(transparent)]
     SystemTimeError(#[from] std::time::SystemTimeError),
-    #[cfg(feature = "cuda")]
+    #[cfg(any(feature = "cuda", feature = "cuda-oxide"))]
     #[error(transparent)]
     CURANDError(#[from] cudarc::curand::result::CurandError),
     /// Other errors
@@ -199,14 +199,14 @@ impl From<&XError> for XError {
 #[inline]
 /// Check the duration and time step
 pub(crate) fn check_duration_time_step<T: Float + Debug>(duration: T, time_step: T) -> XResult<()> {
-    if duration <= T::zero() {
+    if !duration.is_finite() || duration <= T::zero() {
         return Err(SimulationError::InvalidParameters(format!(
             "The `duration` must be positive, got {duration:?}"
         ))
         .into());
     }
 
-    if time_step <= T::zero() {
+    if !time_step.is_finite() || time_step <= T::zero() {
         return Err(SimulationError::InvalidParameters(format!(
             "The `time_step` must be positive, got `{time_step:?}`"
         ))
