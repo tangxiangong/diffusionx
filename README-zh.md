@@ -153,29 +153,38 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 ### GPU 加速
 
-> [!NOTE]
-> 这需要启用 `metal` 或 `cuda` 特性。
-> ```toml
-> # 在你的 Cargo.toml 中
-> [dependencies]
-> diffusionx = { version = "*", features = ["cuda"] }
-> ```
+三个 GPU 后端共用同一套 Rust API。在 `Cargo.toml` 中只能启用其中一个。
+
+- **`cuda`** 使用 `nvcc` 编译 CUDA C++ 内核。请安装 CUDA Toolkit 并将 `nvcc` 加入 `PATH`。
+- **`cuda-oxide`** 使用 [NVIDIA CUDA Oxide](https://nvidia.github.io/cuda-rust/cuda-oxide/getting-started/installation.html) 编译 Rust 内核。除 CUDA Toolkit 外，还需安装下方的工具链。
+- **`metal`** 面向 macOS 上的 Apple GPU，需具备 Apple Metal 工具链。
+
+按需启用对应特性（可将 `"cuda"` 替换为 `"cuda-oxide"` 或 `"metal"`）。
+
+```toml
+[dependencies]
+diffusionx = { version = "*", features = ["cuda"] }
+```
+
+使用 `cuda-oxide` 时，安装配套的固定版本 Rust 工具链与 `cargo-oxide`。
+
+```sh
+rustup toolchain install 1.99.1 --component rustc-dev,llvm-tools,rust-src
+cargo +1.99.1 install --git https://github.com/NVIDIA/cuda-rust.git --rev 42786cc8aaf83bbaa2dafc9eedb1a82eb366f88e cargo-oxide
+```
+
+本机构建且未设置 `CUDA_OXIDE_TARGET` 时，`cuda-oxide` 会自动检测第一张可见 GPU 的架构。如需指定其他目标架构或进行交叉编译，可设置 `CUDA_OXIDE_TARGET`，例如为 Tesla T4 构建时运行 `CUDA_OXIDE_TARGET=sm_75 cargo build --release`。
+
+通过 `GPUMoment` trait 调用 GPU 加速方法。
 
 ```rust
-use diffusionx::{
-    simulation::continuous::Bm,
-    gpu::GPUMoment,
-};
+use diffusionx::{gpu::GPUMoment, simulation::continuous::Bm};
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let bm = Bm::<f32>::default();
-
     let mean = bm.mean_gpu(1.0, 100_000, 0.01)?;
     let msd = bm.msd_gpu(1.0, 100_000, 0.01)?;
-    let raw_moment = bm.raw_moment_gpu(1.0, 2, 100_000, 0.01)?;
-    let central_moment = bm.central_moment_gpu(1.0, 2, 100_000, 0.01)?;
-    let frac_raw = bm.frac_raw_moment_gpu(1.0, 1.5, 100_000, 0.01)?;
-    let frac_central = bm.frac_central_moment_gpu(1.0, 1.5, 100_000, 0.01)?;
-
+    println!("Mean: {mean}, MSD: {msd}");
     Ok(())
 }
 ```
@@ -191,7 +200,7 @@ DiffusionX 是基于 trait 的系统设计，具有高度的可扩展性和性�
 - `DiscreteProcess`: 离散随机过程的基础 trait
 - `Moment`: 统计矩计算的 trait，包括（分数阶）原始矩和中心矩
 - `Visualize`: 用于绘制过程轨迹的 trait
-- `GPUMoment`: 用于在 CUDA 中模拟（分数阶）矩的 trait。
+- `GPUMoment`: 用于在 GPU 上计算整数阶和分数阶矩的 trait。
 
 `GPUMoment` trait 提供了 GPU 加速的统计矩计算。它被实现于：
 - `Bm<T>` - 布朗运动
@@ -201,7 +210,7 @@ DiffusionX 是基于 trait 的系统设计，具有高度的可扩展性和性�
 | 方法 | 描述 |
 |--------|-------------|
 | `mean_gpu(duration, particles, time_step)` | 计算均值（第一阶原始矩） |
-| `msd_gpu(duration, particles, time_step)` | 计算均方位移（第二阶中心矩） |
+| `msd_gpu(duration, particles, time_step)` | 计算相对初始位置的均方位移 |
 | `raw_moment_gpu(duration, order, particles, time_step)` | 计算整数阶原始矩 |
 | `central_moment_gpu(duration, order, particles, time_step)` | 计算整数阶中心矩 |
 | `frac_raw_moment_gpu(duration, order, particles, time_step)` | 计算分数阶原始矩 |

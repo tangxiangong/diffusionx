@@ -156,53 +156,41 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 ### GPU Acceleration
 
-> [!NOTE]
-> This requires one of the `metal`, `cuda` or `cuda-oxide` features to be enabled.
-> ```toml
-> # In your Cargo.toml
-> [dependencies]
-> diffusionx = { version = "*", features = ["cuda"] }
-> ```
+The GPU backends share the same Rust API. Enable only one in `Cargo.toml`.
+
+- **`cuda`** compiles CUDA C++ kernels with `nvcc`. Install the CUDA Toolkit and add `nvcc` to your `PATH`.
+- **`cuda-oxide`** compiles Rust kernels with [NVIDIA CUDA Oxide](https://nvidia.github.io/cuda-rust/cuda-oxide/getting-started/installation.html). It requires the CUDA Toolkit and the additional tools below.
+- **`metal`** targets Apple GPUs on macOS (requires the Apple Metal toolchain).
+
+Add `diffusionx` with your chosen backend feature (replace `"cuda"` with `"cuda-oxide"` or `"metal"` as needed).
+
+```toml
+[dependencies]
+diffusionx = { version = "*", features = ["cuda"] }
+```
+
+When using `cuda-oxide`, install the pinned Rust toolchain and `cargo-oxide`.
+
+```sh
+rustup toolchain install 1.99.1 --component rustc-dev,llvm-tools,rust-src
+cargo +1.99.1 install --git https://github.com/NVIDIA/cuda-rust.git --rev 42786cc8aaf83bbaa2dafc9eedb1a82eb366f88e cargo-oxide
+```
+
+On native builds, `cuda-oxide` automatically detects the architecture of the first visible GPU when `CUDA_OXIDE_TARGET` is unset. Set `CUDA_OXIDE_TARGET` to target a different GPU or cross-compile—for example, `CUDA_OXIDE_TARGET=sm_75 cargo build --release` for a Tesla T4.
+
+Call GPU-accelerated methods through the `GPUMoment` trait.
 
 ```rust
-use diffusionx::{
-    simulation::continuous::Bm,
-    gpu::GPUMoment,
-};
+use diffusionx::{gpu::GPUMoment, simulation::continuous::Bm};
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let bm = Bm::<f32>::default();
-
-    // GPU-accelerated moment calculations
     let mean = bm.mean_gpu(1.0, 100_000, 0.01)?;
     let msd = bm.msd_gpu(1.0, 100_000, 0.01)?;
-    let raw_moment = bm.raw_moment_gpu(1.0, 2, 100_000, 0.01)?;
-    let central_moment = bm.central_moment_gpu(1.0, 2, 100_000, 0.01)?;
-
-    // Fractional moments are also supported
-    let frac_raw = bm.frac_raw_moment_gpu(1.0, 1.5, 100_000, 0.01)?;
-    let frac_central = bm.frac_central_moment_gpu(1.0, 1.5, 100_000, 0.01)?;
-
     println!("Mean: {mean}, MSD: {msd}");
     Ok(())
 }
 ```
-
-#### Rust CUDA kernels
-
-The `diffusionx` package includes the Rust kernel sources. Enabling `cuda-oxide`
-builds `bm.ptx`, `ou.ptx`, `levy.ptx` and `random.ptx` in Cargo's output directory.
-The host uses the same `cudarc` launches and cuRAND
-uniform and normal generators as `cuda`. Install the [cuda-oxide prerequisites](https://nvidia.github.io/cuda-rust/cuda-oxide/getting-started/installation.html)
-and run the following from the repository root on a CUDA machine.
-
-```sh
-rustup toolchain install 1.99.1 --component rustc-dev,llvm-tools,rust-src
-cargo +1.99.1 install --git https://github.com/NVIDIA/cuda-rust.git --rev 6450374d9b346a46c0de11f283ebd4d8db036622 cargo-oxide
-cargo test --features cuda-oxide --lib gpu::cuda
-```
-
-Run `cargo test --test cuda_kernels` from the repository root to test the
-kernel arithmetic on the CPU without a CUDA installation.
 
 ## Architecture and Extensibility
 
@@ -215,7 +203,7 @@ DiffusionX is designed with a trait-based system for high extensibility and perf
 - `DiscreteProcess`: Base trait for discrete stochastic processes
 - `Moment`: Trait for statistical moments calculation, including (fractional) raw and central moments
 - `Visualize`: Trait for plotting process trajectories
-- `GPUMoment`: Trait for simulating the (fractional) moments in CUDA.
+- `GPUMoment`: Trait for computing integer and fractional moments on the GPU.
 
 The `GPUMoment` trait provides GPU-accelerated statistical moment calculations. It is implemented for:
 - `Bm<T>` - Brownian Motion
@@ -225,7 +213,7 @@ The `GPUMoment` trait provides GPU-accelerated statistical moment calculations. 
 | Method | Description |
 |--------|-------------|
 | `mean_gpu(duration, particles, time_step)` | Calculate mean (first raw moment) |
-| `msd_gpu(duration, particles, time_step)` | Calculate mean squared displacement (second central moment) |
+| `msd_gpu(duration, particles, time_step)` | Calculate the mean squared displacement from the initial position |
 | `raw_moment_gpu(duration, order, particles, time_step)` | Calculate raw moment of integer order |
 | `central_moment_gpu(duration, order, particles, time_step)` | Calculate central moment of integer order |
 | `frac_raw_moment_gpu(duration, order, particles, time_step)` | Calculate raw moment of fractional order |
