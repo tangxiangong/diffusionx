@@ -43,7 +43,7 @@ publish = false
 [workspace]
 
 [dependencies]
-cuda-device = { git = "https://github.com/NVIDIA/cuda-rust.git", rev = "6450374d9b346a46c0de11f283ebd4d8db036622" }
+cuda-device = { git = "https://github.com/NVIDIA/cuda-rust.git", rev = "42786cc8aaf83bbaa2dafc9eedb1a82eb366f88e" }
 "#,
     );
     for kernel in CUDA_KERNELS {
@@ -59,6 +59,25 @@ crate-type = ["rlib"]
     fs::write(dir.join("Cargo.toml"), manifest)
 }
 
+#[cfg(feature = "cuda-oxide")]
+fn local_cuda_target() -> Option<String> {
+    use cudarc::driver::{result, sys};
+    use sys::CUdevice_attribute::{
+        CU_DEVICE_ATTRIBUTE_COMPUTE_CAPABILITY_MAJOR as MAJOR,
+        CU_DEVICE_ATTRIBUTE_COMPUTE_CAPABILITY_MINOR as MINOR,
+    };
+
+    // Probe the system CUDA driver before cudarc tries to load it on GPU-less builders.
+    if !unsafe { sys::is_culib_present() } {
+        return None;
+    }
+    result::init().ok()?;
+    let device = result::device::get(0).ok()?;
+    // SAFETY: Both attributes are queried on the device returned by cuDeviceGet.
+    let attribute = |key| unsafe { result::device::get_attribute(device, key).ok() };
+    Some(format!("sm_{}{}", attribute(MAJOR)?, attribute(MINOR)?))
+}
+
 #[cfg(any(feature = "cuda", feature = "cuda-oxide"))]
 fn build_cuda() {
     println!("cargo:rerun-if-changed=build.rs");
@@ -67,9 +86,23 @@ fn build_cuda() {
     println!("cargo:rerun-if-changed=kernels/cuda-kernel/utils.cu");
     #[cfg(feature = "cuda-oxide")]
     {
+        for key in [
+            "CUDA_OXIDE_TARGET",
+            "CUDA_VISIBLE_DEVICES",
+            "CUDA_DEVICE_ORDER",
+        ] {
+            println!("cargo:rerun-if-env-changed={key}");
+        }
         let dir = out_dir.join("cuda-kernel-rs");
         prepare_oxide_build(&dir).expect("Failed to prepare the cuda-oxide build");
-        let status = Command::new("rustup")
+        let mut rustup = Command::new("rustup");
+        if env::var_os("CUDA_OXIDE_TARGET").is_none()
+            && env::var("HOST") == env::var("TARGET")
+            && let Some(target) = local_cuda_target()
+        {
+            rustup.env("CUDA_OXIDE_TARGET", target);
+        }
+        let status = rustup
             .args([
                 "run",
                 "1.99.1",
@@ -84,6 +117,7 @@ fn build_cuda() {
             .env("CARGO_TARGET_DIR", dir.join("target"))
             .env("CUDA_OXIDE_PTX_DIR", &out_dir)
             .env_remove("RUSTC")
+            .env_remove("RUSTC_WORKSPACE_WRAPPER")
             .env_remove("CARGO_ENCODED_RUSTFLAGS")
             .status()
             .expect("Failed to start cargo oxide build");

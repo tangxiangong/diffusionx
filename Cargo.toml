@@ -65,6 +65,11 @@ rayon = "1.12"
 realfft = "3.5"
 thiserror = "2"
 
+[build-dependencies]
+cudarc = { version = "0.19", optional = true, default-features = false, features = [
+    "std", "driver", "dynamic-loading", "cuda-version-from-build-system",
+] }
+
 [dev-dependencies]
 criterion = "0.8"
 

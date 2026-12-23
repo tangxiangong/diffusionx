@@ -40,7 +40,6 @@ macro_rules! subscribe_gpu_function {
             let cfg = $crate::gpu::config(particles);
 
             let mut rng = rand::rng();
-            use rand::Rng;
             let seed: u64 = rng.random();
 
             let mut builder = stream.launch_builder(kernel);
@@ -82,7 +81,6 @@ macro_rules! subscribe_central_moment_gpu_function {
             let cfg = $crate::gpu::config(particles);
 
             let mut rng = rand::rng();
-            use rand::Rng;
             let seed: u64 = rng.random();
 
             let mean = mean($($param_name,)+ particles)?;
