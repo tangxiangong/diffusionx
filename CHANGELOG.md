@@ -2,6 +2,13 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.13.1] - 2026-12-29
+
+### Bug fixes
+
+- Reject divergent symmetric Lévy GPU moments in the Metal, CUDA and CUDA Oxide backends ([#53](https://github.com/tangxiangong/diffusionx/issues/53)). For non-Gaussian stable laws, positive absolute raw moments require `order < alpha`, and central moments additionally require a finite mean (`alpha > 1`). The Gaussian case (`alpha = 2`) is unchanged.
+- Add regression tests for divergent boundary cases and a finite Gaussian fractional moment.
+
 ## [0.13.0] - 2026-12-23
 
 DiffusionX 0.13.0 fixes a bias in first-passage estimates and speeds up GPU moment calculations. It also lets you build the CUDA kernels from Rust.
