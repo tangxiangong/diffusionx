@@ -132,7 +132,7 @@ impl<T: FloatExt> GPUMoment for Levy<T> {
             return bm.mean_gpu(duration, particles, time_step);
         }
 
-        if alpha < 1.0 {
+        if alpha <= 1.0 {
             return Err(XError::Other("Not Exist".into()));
         }
 
@@ -161,7 +161,7 @@ impl<T: FloatExt> GPUMoment for Levy<T> {
             let bm = Bm::new(self.get_start_position().to_f32().unwrap(), 1.0f32)?;
             return bm.frac_central_moment_gpu(duration, order, particles, time_step);
         }
-        if alpha < 1.0 {
+        if alpha <= 1.0 || alpha <= order {
             return Err(XError::Other("Not Exist".into()));
         }
         let inv_alpha = 1.0 / alpha;
@@ -190,7 +190,7 @@ impl<T: FloatExt> GPUMoment for Levy<T> {
             let bm = Bm::new(self.get_start_position().to_f32().unwrap(), 1.0f32)?;
             return bm.frac_raw_moment_gpu(duration, order, particles, time_step);
         }
-        if alpha < order {
+        if alpha <= order {
             return Err(XError::Other("Not Exist".into()));
         }
         let inv_alpha = 1.0 / alpha;
